@@ -3,8 +3,12 @@ Game session manager for split-screen human vs AI mode.
 
 Maintains synchronized game state: both players get the same tile values
 from a shared RNG. When either game ends, both stop.
+
+The AI pre-computes its next action asynchronously in a background thread
+while the human is thinking, so the response is near-instant.
 """
 
+import threading
 import time
 import uuid
 
@@ -29,11 +33,19 @@ class GameSession:
         self.human_game_over = False
         self.ai_game_over = False
 
+        # Pre-computed AI action (computed asynchronously between human moves)
+        self._pending_ai_action = None
+        self._ai_ready = threading.Event()
+        self._ai_thread = None
+
         # Spawn two initial tiles on both boards (same positions and values)
         for _ in range(2):
             pos, val = self._next_spawn(self.human_board)
             self.human_board[pos[0], pos[1]] = val
             self.ai_board[pos[0], pos[1]] = val
+
+        # Pre-compute AI's first action while human thinks
+        self._precompute_ai_action()
 
     def _next_spawn(self, board):
         """Generate next tile spawn from shared RNG."""
@@ -52,6 +64,33 @@ class GameSession:
             if not np.array_equal(moved, board):
                 legal.append(a)
         return legal
+
+    def _precompute_ai_action(self):
+        """Kick off background thread to pre-compute the AI's next action."""
+        ai_legal = self._get_legal_actions(self.ai_board)
+        if not ai_legal:
+            self._pending_ai_action = -1
+            self._ai_ready.set()
+            return
+
+        # Snapshot the board — the AI thread reads only this copy
+        board_snapshot = self.ai_board.copy()
+        legal_snapshot = list(ai_legal)
+        self._ai_ready.clear()
+
+        def _compute():
+            self._pending_ai_action = self.agent.select_action(
+                board_snapshot, legal_snapshot
+            )
+            self._ai_ready.set()
+
+        self._ai_thread = threading.Thread(target=_compute, daemon=True)
+        self._ai_thread.start()
+
+    def _get_precomputed_ai_action(self):
+        """Wait for and return the pre-computed AI action."""
+        self._ai_ready.wait()
+        return self._pending_ai_action
 
     def process_move(self, human_action: int):
         """Process a human move and the AI's response. Returns result dict or None if illegal."""
@@ -80,14 +119,12 @@ class GameSession:
             h_spawn_pos = h_empty[h_idx]
             self.human_board[h_spawn_pos[0], h_spawn_pos[1]] = spawn_val
 
-        # 4. AI selects and executes action
-        ai_legal = self._get_legal_actions(self.ai_board)
-        ai_action = -1
+        # 4. Use pre-computed AI action (already computed while human was thinking)
+        ai_action = self._get_precomputed_ai_action()
         ai_action_name = "Game Over"
         a_spawn_pos = None
 
-        if ai_legal:
-            ai_action = self.agent.select_action(self.ai_board, ai_legal)
+        if ai_action >= 0:
             old_ai = self.ai_board.copy()
             new_ai, a_score = Game2048._move(self.ai_board, ai_action)
             self.ai_board = new_ai
@@ -109,6 +146,10 @@ class GameSession:
         self.human_game_over = len(human_legal) == 0
         self.ai_game_over = ai_action == -1 or len(ai_legal_after) == 0
         game_over = self.human_game_over or self.ai_game_over
+
+        # 7. Pre-compute AI's next action for the next human move
+        if not game_over and not self.ai_game_over:
+            self._precompute_ai_action()
 
         return {
             "human_board": self.human_board.tolist(),

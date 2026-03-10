@@ -31,8 +31,6 @@ async function newVersusGame() {
   document.getElementById('versus-ai-gameover').classList.remove('visible');
   closeVersusResult();
 
-  setVsStatus('human', 'Use arrow keys to play');
-
   try {
     const resp = await fetch('/api/game/new', { method: 'POST' });
     const data = await resp.json();
@@ -46,22 +44,17 @@ async function newVersusGame() {
     updateVsStats();
   } catch (e) {
     console.error('Failed to create game:', e);
-    setVsStatus('gameover', 'Failed to connect to server');
+    console.error('Failed to connect to server');
   }
 }
 
 function updateVsStats() {
   document.getElementById('vs-human-score').textContent = formatNumber(vsHumanScore);
   document.getElementById('vs-human-max').textContent = maxTile(vsHumanBoard || emptyBoard());
+  document.getElementById('vs-human-moves').textContent = vsMoveCount;
   document.getElementById('vs-ai-score').textContent = formatNumber(vsAiScore);
   document.getElementById('vs-ai-max').textContent = maxTile(vsAiBoard || emptyBoard());
-  document.getElementById('vs-moves').textContent = vsMoveCount;
-}
-
-function setVsStatus(type, msg) {
-  const bar = document.getElementById('vs-status');
-  bar.className = 'status-bar ' + type;
-  bar.textContent = msg;
+  document.getElementById('vs-ai-moves').textContent = vsMoveCount;
 }
 
 async function versusHumanMove(action) {
@@ -72,7 +65,6 @@ async function versusHumanMove(action) {
   if (!legal.includes(action)) return;
 
   vsProcessing = true;
-  setVsStatus('ai', 'AI is thinking...');
 
   try {
     const resp = await fetch('/api/game/move', {
@@ -86,7 +78,6 @@ async function versusHumanMove(action) {
 
     if (!resp.ok) {
       vsProcessing = false;
-      setVsStatus('human', 'Use arrow keys to play');
       return;
     }
 
@@ -126,8 +117,6 @@ async function versusHumanMove(action) {
           document.getElementById('versus-ai-gameover').classList.add('visible');
         }
         showVersusResult();
-      } else {
-        setVsStatus('human', 'Your turn \u2014 use arrow keys');
       }
 
       vsProcessing = false;
@@ -136,7 +125,7 @@ async function versusHumanMove(action) {
   } catch (e) {
     console.error('Versus move error:', e);
     vsProcessing = false;
-    setVsStatus('gameover', 'Connection error');
+    console.error('Connection error');
   }
 }
 
@@ -184,7 +173,6 @@ function showVersusResult() {
   document.getElementById('vs-result-human').textContent = formatNumber(humanScore);
   document.getElementById('vs-result-ai').textContent = formatNumber(aiScore);
   document.getElementById('versus-result').classList.add('visible');
-  setVsStatus('gameover', `Game Over! ${title}`);
 }
 
 function closeVersusResult() {

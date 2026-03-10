@@ -4,6 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>2048 DQN — Deep RL Agent</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/css/style.css">
 </head>
 <body>
@@ -158,6 +161,7 @@
       <div class="versus-stats">
         <div class="stat-box"><div class="label">Score</div><div class="value" id="vs-human-score">0</div></div>
         <div class="stat-box"><div class="label">Max</div><div class="value" id="vs-human-max">0</div></div>
+        <div class="stat-box"><div class="label">Moves</div><div class="value" id="vs-human-moves">0</div></div>
       </div>
     </div>
     <div class="versus-player ai">
@@ -169,18 +173,14 @@
       <div class="versus-stats">
         <div class="stat-box"><div class="label">Score</div><div class="value" id="vs-ai-score">0</div></div>
         <div class="stat-box"><div class="label">Max</div><div class="value" id="vs-ai-max">0</div></div>
+        <div class="stat-box"><div class="label">Moves</div><div class="value" id="vs-ai-moves">0</div></div>
       </div>
     </div>
   </div>
 
   <div class="controls">
-    <div id="vs-status" class="status-bar human">Press New Game to start, then use arrow keys</div>
     <div class="btn-row">
       <button class="btn accent" onclick="newVersusGame()" id="btn-vs-new">New Game</button>
-    </div>
-    <div class="stat-box" style="width:100%">
-      <div class="label">Moves</div>
-      <div class="value" id="vs-moves">0</div>
     </div>
     <div class="touch-controls" id="touch-controls">
       <button class="touch-btn" onclick="versusHumanMove(3)">&larr;</button>
