@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>2048 DQN — Deep RL Agent</title>
+<title>Project 2048: Learning how to learn</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -22,16 +22,17 @@
 
 <!-- ═══ HEADER ═══ -->
 <header class="site-header">
-  <h1>2048 DQN</h1>
-  <p class="subtitle">A deep reinforcement learning agent that taught itself to play 2048</p>
+  <h1>Project 2048</h1>
+  <p class="site-tagline">Learning how to learn</p>
+  <p class="subtitle">A neural network that learned to play 2048 through 200,000 games of trial and error</p>
 </header>
 
 <!-- ═══ NAV TABS ═══ -->
 <nav class="nav-tabs" aria-label="Main navigation">
   <div role="tablist" aria-label="Application modes">
-    <button class="nav-tab active" data-mode="learn" role="tab" aria-selected="true" aria-controls="learn-mode" id="tab-learn" onclick="switchMode('learn')">How It Works</button>
-    <button class="nav-tab" data-mode="demo" role="tab" aria-selected="false" aria-controls="demo-mode" id="tab-demo" onclick="switchMode('demo')">Watch AI</button>
-    <button class="nav-tab" data-mode="versus" role="tab" aria-selected="false" aria-controls="versus-mode" id="tab-versus" onclick="switchMode('versus')">Challenge AI</button>
+    <button class="nav-tab active" data-mode="learn" role="tab" aria-selected="true" aria-controls="learn-mode" id="tab-learn" onclick="switchMode('learn')">How it learned</button>
+    <button class="nav-tab" data-mode="demo" role="tab" aria-selected="false" aria-controls="demo-mode" id="tab-demo" onclick="switchMode('demo')">Watch it play</button>
+    <button class="nav-tab" data-mode="versus" role="tab" aria-selected="false" aria-controls="versus-mode" id="tab-versus" onclick="switchMode('versus')">Play against it</button>
   </div>
 </nav>
 
@@ -74,7 +75,7 @@
         </div>
         <div class="btn-row">
           <button class="btn secondary" onclick="newDemoGame()">&#8635; New Game</button>
-          <button class="btn" onclick="toggleDemoPlay()" id="btn-demo-play">&#9654; Play</button>
+          <button class="btn btn-play" onclick="toggleDemoPlay()" id="btn-demo-play">Play</button>
         </div>
         <div class="slider-group">
           <label>
@@ -238,13 +239,13 @@
   <div class="learn-layout">
     <nav class="learn-nav" aria-label="Section navigation">
       <a href="#learn-rl" class="active" onclick="scrollLearn(event,'learn-rl')">What is RL?</a>
-      <a href="#learn-dqn" onclick="scrollLearn(event,'learn-dqn')">What is DQN?</a>
-      <a href="#learn-encoding" onclick="scrollLearn(event,'learn-encoding')">Board Encoding</a>
-      <a href="#learn-network" onclick="scrollLearn(event,'learn-network')">Neural Network</a>
-      <a href="#learn-innovations" onclick="scrollLearn(event,'learn-innovations')">Key Innovations</a>
-      <a href="#learn-journey" onclick="scrollLearn(event,'learn-journey')">Training Journey</a>
+      <a href="#learn-dqn" onclick="scrollLearn(event,'learn-dqn')">Deep Q-Networks</a>
+      <a href="#learn-encoding" onclick="scrollLearn(event,'learn-encoding')">Board encoding</a>
+      <a href="#learn-network" onclick="scrollLearn(event,'learn-network')">Neural network</a>
+      <a href="#learn-innovations" onclick="scrollLearn(event,'learn-innovations')">Key innovations</a>
+      <a href="#learn-journey" onclick="scrollLearn(event,'learn-journey')">Training journey</a>
       <a href="#learn-limitations" onclick="scrollLearn(event,'learn-limitations')">Limitations</a>
-      <a href="#learn-future" onclick="scrollLearn(event,'learn-future')">Future Work</a>
+      <a href="#learn-future" onclick="scrollLearn(event,'learn-future')">Future work</a>
     </nav>
 
     <div class="learn-content">
@@ -252,9 +253,9 @@
       <!-- Section 1: What is RL? -->
       <div id="learn-rl" class="learn-section">
         <h2>What is Reinforcement Learning?</h2>
-        <p>Reinforcement learning is how this AI learned to play 2048. No moves were hardcoded, but we shaped its learning with carefully designed rewards. It works like learning to ride a bike: <strong>try something, see what happens, adjust</strong> &mdash; with a coach giving guidance on what "good" looks like.</p>
-        <p>The agent interacts with the game in a loop: it observes the board (<strong>state</strong>), chooses a direction to swipe (<strong>action</strong>), receives points for merging tiles (<strong>reward</strong>), and sees the new board. Over thousands of games, it learns which moves lead to higher scores.</p>
-        <p>What makes RL different from supervised learning is that there's <strong>no dataset of correct moves</strong>. Nobody told the agent "when you see this board, swipe left." Instead, it discovers strategies entirely through trial and error &mdash; playing over 200,000 games against itself, gradually building an intuition for which board positions are promising and which are dead ends.</p>
+        <p>Reinforcement learning is how this AI learned to play 2048. No moves were hardcoded, but we shaped its learning with carefully designed rewards. It works like learning to ride a bike: try something, see what happens, adjust &mdash; with a coach giving guidance on what "good" looks like.</p>
+        <p>The agent interacts with the game in a loop: it observes the board (state), chooses a direction to swipe (action), receives points for merging tiles (reward), and sees the new board. Over thousands of games, it learns which moves lead to higher scores.</p>
+        <p>What makes RL different from supervised learning is that there's no dataset of correct moves. Nobody told the agent "when you see this board, swipe left." Instead, it discovers strategies entirely through trial and error &mdash; playing over 200,000 games against itself, gradually building an intuition for which board positions are promising and which are dead ends.</p>
 
         <div class="rl-loop">
           <div class="rl-node agent">Agent<br><small>DQN Network</small></div>
@@ -268,16 +269,16 @@
           <div class="rl-node agent" style="opacity:0.5;">Agent<br><small>(repeat)</small></div>
         </div>
 
-        <p>The key challenge: the agent must learn that <strong>setting up</strong> a merge (no immediate reward) is just as valuable as the merge itself. This requires planning many moves ahead &mdash; something a <strong>Deep Q-Network</strong> (DQN) excels at.</p>
+        <p>The key challenge: the agent must learn that setting up a merge (no immediate reward) is just as valuable as the merge itself. This requires planning many moves ahead &mdash; something a Deep Q-Network (DQN) excels at.</p>
       </div>
 
       <!-- Section 2: What is DQN? -->
       <div id="learn-dqn" class="learn-section">
         <h2>What is a Deep Q-Network?</h2>
-        <p>A <strong>Deep Q-Network</strong> (DQN) combines two ideas: <strong>Q-learning</strong>, a classic RL algorithm, and <strong>deep neural networks</strong>. It was introduced by DeepMind in 2015 when they trained an agent to play Atari games at superhuman level &mdash; the same core technique powers this 2048 agent.</p>
+        <p>A Deep Q-Network (DQN) combines two ideas: Q-learning, a classic RL algorithm, and deep neural networks. It was introduced by DeepMind in 2015 when they trained an agent to play Atari games at superhuman level &mdash; the same core technique powers this 2048 agent.</p>
 
         <h3 style="margin-top:24px;">Q-Values: Rating Every Move</h3>
-        <p>The "Q" stands for <strong>quality</strong>. For every board state, the agent assigns a <strong>Q-value</strong> to each possible action (up, down, left, right). The Q-value estimates the total future reward the agent expects to earn if it takes that action and plays optimally from then on.</p>
+        <p>The "Q" stands for quality. For every board state, the agent assigns a Q-value to each possible action (up, down, left, right). The Q-value estimates the total future reward the agent expects to earn if it takes that action and plays optimally from then on.</p>
         <div class="diagram-card">
           <pre>Q(state, action) = "How good is it to take this action from this state?"
 
@@ -287,28 +288,28 @@ Example:
   Q(board, RIGHT) = 3100
   Q(board, DOWN)  = 1500   &larr; worst move</pre>
         </div>
-        <p>At each step, the agent simply picks the action with the <strong>highest Q-value</strong>. The entire challenge is learning accurate Q-values.</p>
+        <p>At each step, the agent simply picks the action with the highest Q-value. The entire challenge is learning accurate Q-values.</p>
 
         <h3 style="margin-top:24px;">The Bellman Equation: Learning from the Future</h3>
-        <p>Q-values are learned using a recursive relationship called the <strong>Bellman equation</strong>. The idea: the value of an action now equals the immediate reward plus the best value you can get from the next state.</p>
+        <p>Q-values are learned using a recursive relationship called the Bellman equation. The idea: the value of an action now equals the immediate reward plus the best value you can get from the next state.</p>
         <div class="diagram-card">
-          <pre>Q(s, a) = reward + &gamma; &middot; max Q(s', a')
-                         &uarr;           &uarr;
-                   discount       best Q-value
-                   factor         in next state</pre>
+          <pre>Q(s, a) = reward + &gamma; &middot; max Q(s&rsquo;, a&rsquo;)
+                   &uarr;       &uarr;
+               discount   best Q-value
+                factor    in next state</pre>
         </div>
-        <p>The discount factor <strong>&gamma;</strong> (gamma, typically 0.99) controls how much the agent values future rewards versus immediate ones. A high &gamma; means the agent plans far ahead.</p>
+        <p>The discount factor &gamma; (gamma, typically 0.99) controls how much the agent values future rewards versus immediate ones. A high &gamma; means the agent plans far ahead.</p>
 
         <h3 style="margin-top:24px;">Why "Deep"? The Neural Network</h3>
         <p>In simple games, you could store Q-values in a table &mdash; one entry per state-action pair. But 2048 has an astronomically large state space (roughly 16<sup>16</sup> possible boards). A table is impossible.</p>
-        <p>Instead, DQN uses a <strong>neural network</strong> as a function approximator. Feed in a board state, and the network outputs Q-values for all four actions simultaneously. The network learns to <em>generalize</em> &mdash; similar boards get similar Q-values, even if the exact board was never seen before.</p>
+        <p>Instead, DQN uses a neural network as a function approximator. Feed in a board state, and the network outputs Q-values for all four actions simultaneously. The network learns to generalize &mdash; similar boards get similar Q-values, even if the exact board was never seen before.</p>
 
         <h3 style="margin-top:24px;">Two Key Tricks That Make DQN Work</h3>
         <div class="accordion">
           <div class="accordion-item">
             <button class="accordion-header" onclick="toggleAccordion(this)" aria-expanded="false" aria-controls="acc-experience-replay">Experience Replay</button>
             <div class="accordion-body" id="acc-experience-replay" role="region" aria-labelledby="acc-experience-replay-btn">
-              <p>Instead of learning from experiences once and discarding them, DQN stores transitions <strong>(state, action, reward, next_state)</strong> in a <strong>replay buffer</strong>. During training, it samples random mini-batches from this buffer.</p>
+              <p>Instead of learning from experiences once and discarding them, DQN stores transitions (state, action, reward, next_state) in a replay buffer. During training, it samples random mini-batches from this buffer.</p>
               <p>This breaks the correlation between consecutive experiences (which would destabilize learning) and lets the agent learn from rare, important events multiple times.</p>
             </div>
           </div>
@@ -316,20 +317,20 @@ Example:
           <div class="accordion-item">
             <button class="accordion-header" onclick="toggleAccordion(this)" aria-expanded="false" aria-controls="acc-target-network">Target Network</button>
             <div class="accordion-body" id="acc-target-network" role="region" aria-labelledby="acc-target-network-btn">
-              <p>DQN maintains two copies of the neural network: the <strong>online network</strong> (actively learning) and the <strong>target network</strong> (a frozen copy updated periodically).</p>
+              <p>DQN maintains two copies of the neural network: the online network (actively learning) and the target network (a frozen copy updated periodically).</p>
               <p>The target network provides stable Q-value targets for the Bellman equation. Without it, the network would be chasing a moving target &mdash; like trying to hit a bullseye that shifts every time you throw. The target network is synced every few thousand steps.</p>
             </div>
           </div>
         </div>
 
         <h3 style="margin-top:24px;">From Atari to 2048</h3>
-        <p>The original DQN took raw pixels as input. For 2048, we adapt the approach: instead of pixels, the network receives a <strong>one-hot encoded board</strong> (explained in the next section). And instead of vanilla DQN, this agent uses several enhancements &mdash; distributional RL, noisy exploration, prioritized replay, and afterstate learning &mdash; detailed in the <strong>Key Innovations</strong> section.</p>
+        <p>The original DQN took raw pixels as input. For 2048, we adapt the approach: instead of pixels, the network receives a one-hot encoded board (explained in the next section). And instead of vanilla DQN, this agent uses several enhancements &mdash; distributional RL, noisy exploration, prioritized replay, and afterstate learning &mdash; detailed in the Key Innovations section.</p>
       </div>
 
       <!-- Section 3: Board Encoding -->
       <div id="learn-encoding" class="learn-section">
         <h2>How the AI Sees the Board</h2>
-        <p>Raw tile values (2, 4, 8 &hellip; 32768) span four orders of magnitude &mdash; neural networks struggle with this. Instead, the board is converted to a <strong>one-hot channel representation</strong>: 16 separate binary grids, one per possible tile value.</p>
+        <p>Raw tile values (2, 4, 8 &hellip; 32768) span four orders of magnitude &mdash; neural networks struggle with this. Instead, the board is converted to a one-hot channel representation: 16 separate binary grids, one per possible tile value.</p>
         <p>Click a channel below to see which cells it activates on the sample board.</p>
 
         <div class="encoding-demo">
@@ -337,13 +338,13 @@ Example:
           <div class="channel-grid" id="channel-grid" role="group" aria-label="One-hot encoding channels — click to highlight cells"></div>
         </div>
 
-        <p style="margin-top:16px;">This produces a <strong>(16, 4, 4)</strong> tensor &mdash; like a 16-layer image. The CNN learns spatial patterns <em>per tile value</em>: where are the 512s relative to the 1024s?</p>
+        <p style="margin-top:16px;">This produces a (16, 4, 4) tensor &mdash; like a 16-layer image. The CNN learns spatial patterns per tile value: where are the 512s relative to the 1024s?</p>
       </div>
 
       <!-- Section 3: Neural Network -->
       <div id="learn-network" class="learn-section">
         <h2>The Neural Network</h2>
-        <p>The agent's brain is a compact convolutional neural network with <strong>463,590 parameters</strong>. Three convolutional layers with 2&times;2 kernels scan every pair of adjacent tiles &mdash; exactly where merges happen.</p>
+        <p>The agent's brain is a compact convolutional neural network with 463,590 parameters. Three convolutional layers with 2&times;2 kernels scan every pair of adjacent tiles &mdash; exactly where merges happen.</p>
 
         <div class="arch-flow">
           <div class="arch-block input">Input<br><span class="arch-dim">(16, 4, 4)</span></div>
@@ -361,7 +362,7 @@ Example:
           <div class="arch-block output">Output<br><span class="arch-dim">51 quantiles</span></div>
         </div>
 
-        <p>The output is <strong>51 numbers</strong>, not one &mdash; representing the full distribution of possible future scores (more on this below). The action with the highest average value wins.</p>
+        <p>The output is 51 numbers, not one &mdash; representing the full distribution of possible future scores (more on this below). The action with the highest average value wins.</p>
       </div>
 
       <!-- Section 4: Key Innovations -->
@@ -373,8 +374,8 @@ Example:
           <div class="accordion-item">
             <button class="accordion-header" onclick="toggleAccordion(this)" aria-expanded="false" aria-controls="acc-afterstate">Afterstate Value Learning</button>
             <div class="accordion-body" id="acc-afterstate" role="region">
-              <p>The biggest breakthrough. In 2048, your move is <strong>deterministic</strong> &mdash; randomness comes only from tile spawns. The <strong>afterstate</strong> is the board after your move but before the random tile appears.</p>
-              <p>Instead of learning Q(state, action), the network learns <strong>V(afterstate)</strong>. Multiple (state, action) pairs can produce the same afterstate, so the network generalizes better with <strong>42% fewer parameters</strong>.</p>
+              <p>The biggest breakthrough. In 2048, your move is deterministic &mdash; randomness comes only from tile spawns. The afterstate is the board after your move but before the random tile appears.</p>
+              <p>Instead of learning Q(state, action), the network learns V(afterstate). Multiple (state, action) pairs can produce the same afterstate, so the network generalizes better with 42% fewer parameters.</p>
               <div class="diagram-card">
                 <pre>Traditional:  Board + Action  &rarr;  Q-network  &rarr;  Q(s, a)
 
@@ -387,7 +388,7 @@ Afterstate:   Board + Action  &rarr;  Slide/Merge  &rarr;  Afterstate  &rarr;  V
           <div class="accordion-item">
             <button class="accordion-header" onclick="toggleAccordion(this)" aria-expanded="false" aria-controls="acc-qrdqn">QR-DQN: Distributional RL</button>
             <div class="accordion-body" id="acc-qrdqn" role="region">
-              <p>Instead of predicting one expected value, the network outputs <strong>51 quantiles</strong> of the return distribution. This captures multi-modal outcomes: a board might have a 60% chance of reaching 1024 and a 40% chance of collapsing.</p>
+              <p>Instead of predicting one expected value, the network outputs 51 quantiles of the return distribution. This captures multi-modal outcomes: a board might have a 60% chance of reaching 1024 and a 40% chance of collapsing.</p>
               <p>The quantile Huber loss uses asymmetric weighting &mdash; the 10th percentile quantile penalizes overestimates more, while the 90th percentile penalizes underestimates more. This provides richer gradient signals than a single mean.</p>
             </div>
           </div>
@@ -395,15 +396,15 @@ Afterstate:   Board + Action  &rarr;  Slide/Merge  &rarr;  Afterstate  &rarr;  V
           <div class="accordion-item">
             <button class="accordion-header" onclick="toggleAccordion(this)" aria-expanded="false" aria-controls="acc-noisynets">NoisyNets: Learned Exploration</button>
             <div class="accordion-body" id="acc-noisynets" role="region">
-              <p>Traditional DQN uses <strong>&epsilon;-greedy</strong>: with probability &epsilon;, take a random action. This wastes exploration on boards where the agent already knows what to do.</p>
-              <p><strong>NoisyNets</strong> replace this entirely. Each weight becomes <strong>w = &mu; + &sigma; &middot; &epsilon;</strong> where &sigma; is <em>learned</em>. In unfamiliar states, &sigma; stays large (more exploration). In well-understood states, gradients shrink &sigma; (more exploitation).</p>
+              <p>Traditional DQN uses &epsilon;-greedy: with probability &epsilon;, take a random action. This wastes exploration on boards where the agent already knows what to do.</p>
+              <p>NoisyNets replace this entirely. Each weight becomes w = &mu; + &sigma; &middot; &epsilon; where &sigma; is learned. In unfamiliar states, &sigma; stays large (more exploration). In well-understood states, gradients shrink &sigma; (more exploitation).</p>
             </div>
           </div>
 
           <div class="accordion-item">
             <button class="accordion-header" onclick="toggleAccordion(this)" aria-expanded="false" aria-controls="acc-per">Prioritized Experience Replay</button>
             <div class="accordion-body" id="acc-per" role="region">
-              <p>The agent stores past experiences in a replay buffer (250,000 transitions). But not all experiences are equally useful. <strong>PER</strong> samples transitions proportional to their <strong>TD error</strong> &mdash; how surprised the agent was by the outcome.</p>
+              <p>The agent stores past experiences in a replay buffer (250,000 transitions). But not all experiences are equally useful. PER samples transitions proportional to their TD error &mdash; how surprised the agent was by the outcome.</p>
               <p>Surprising transitions (where the prediction was far off) get replayed more often, accelerating learning on the hard cases. A SumTree data structure enables O(log n) proportional sampling.</p>
             </div>
           </div>
@@ -411,8 +412,8 @@ Afterstate:   Board + Action  &rarr;  Slide/Merge  &rarr;  Afterstate  &rarr;  V
           <div class="accordion-item">
             <button class="accordion-header" onclick="toggleAccordion(this)" aria-expanded="false" aria-controls="acc-reward">Reward Shaping &amp; Strategy</button>
             <div class="accordion-body" id="acc-reward" role="region">
-              <p>The agent receives bonus rewards for following the <strong>"snake" strategy</strong> that expert human players use: keep the largest tile in the top-right corner, with the top row sorted in ascending order.</p>
-              <p>This is implemented as a <strong>potential-based shaping function</strong> &Phi;(s) that doesn't change the optimal policy but dramatically accelerates discovery of good strategies. DOWN moves are blocked unless they're the only option.</p>
+              <p>The agent receives bonus rewards for following the "snake" strategy that expert human players use: keep the largest tile in the top-right corner, with the top row sorted in ascending order.</p>
+              <p>This is implemented as a potential-based shaping function &Phi;(s) that doesn't change the optimal policy but dramatically accelerates discovery of good strategies. DOWN moves are blocked unless they're the only option.</p>
             </div>
           </div>
         </div>
@@ -437,12 +438,12 @@ Afterstate:   Board + Action  &rarr;  Slide/Merge  &rarr;  Afterstate  &rarr;  V
 
         <!-- The Story -->
         <h3 style="margin-top:32px;">The Evolution: From Random Moves to Strategy</h3>
-        <p><strong>Version 1</strong> was humbling. A vanilla DQN with &epsilon;-greedy exploration averaged just <strong>1,052 points</strong> and never got past the 256 tile. The agent was essentially mashing buttons &mdash; wasting exploration on boards it already understood while failing to explore the states that actually mattered.</p>
-        <p><strong>Version 2</strong> was a leap. Adding Prioritized Experience Replay, N-step returns (n=5), reward shaping, and D4 symmetry augmentation (rotating/flipping the board 8 ways for free training data) pushed scores to <strong>7,341</strong> and the agent first reached the <strong>2048 tile</strong>. The single biggest contributor was N-step returns: instead of learning from one-step rewards, the agent could see 5 moves into the future, dramatically accelerating credit assignment.</p>
-        <p><strong>Version 3</strong> replaced &epsilon;-greedy with <strong>NoisyNets</strong> and added <strong>QR-DQN</strong> distributional learning. Scores stayed roughly flat (7,262) &mdash; a lesson in patience. These techniques laid the groundwork for later gains, but on their own they traded one form of exploration for another without yet having the right architecture to exploit it.</p>
-        <p><strong>Version 4</strong> was the breakthrough: <strong>afterstate learning</strong>. Instead of evaluating Q(state, action), the network evaluates V(afterstate) &mdash; the board after your deterministic move but before the random tile spawn. This simple conceptual shift collapsed a huge number of equivalent states, <em>cut the parameter count by 42%</em> (from 802K to 463K), and nearly <strong>doubled</strong> the average score to 13,722. The agent began reaching the <strong>4096 tile</strong>.</p>
+        <p><strong>Version 1</strong> was humbling. A vanilla DQN with &epsilon;-greedy exploration averaged just 1,052 points and never got past the 256 tile. The agent was essentially mashing buttons &mdash; wasting exploration on boards it already understood while failing to explore the states that actually mattered.</p>
+        <p><strong>Version 2</strong> was a leap. Adding Prioritized Experience Replay, N-step returns (n=5), reward shaping, and D4 symmetry augmentation (rotating/flipping the board 8 ways for free training data) pushed scores to 7,341 and the agent first reached the 2048 tile. The single biggest contributor was N-step returns: instead of learning from one-step rewards, the agent could see 5 moves into the future, dramatically accelerating credit assignment.</p>
+        <p><strong>Version 3</strong> replaced &epsilon;-greedy with NoisyNets and added QR-DQN distributional learning. Scores stayed roughly flat (7,262) &mdash; a lesson in patience. These techniques laid the groundwork for later gains, but on their own they traded one form of exploration for another without yet having the right architecture to exploit it.</p>
+        <p><strong>Version 4</strong> was the breakthrough: afterstate learning. Instead of evaluating Q(state, action), the network evaluates V(afterstate) &mdash; the board after your deterministic move but before the random tile spawn. This simple conceptual shift collapsed a huge number of equivalent states, cut the parameter count by 42% (from 802K to 463K), and nearly doubled the average score to 13,722. The agent began reaching the 4096 tile.</p>
         <p><strong>Versions 5&ndash;9</strong> were a grind of hyperparameter tuning: adjusting the cosine learning rate schedule, tweaking reward shaping weights, balancing the replay buffer size, and refining the directional bias that nudges the agent toward building a snake pattern in the top-right corner.</p>
-        <p><strong>Version 10</strong> (the model running on this site) averaged <strong>21,293 points</strong>, with a personal best of <strong>72,228</strong>. Roughly <strong>47% of games reach the 2048 tile</strong> or higher &mdash; a 20&times; improvement from where it started.</p>
+        <p><strong>Version 10</strong> (the model running on this site) averaged 21,293 points, with a personal best of 72,228. Roughly 47% of games reach the 2048 tile or higher &mdash; a 20&times; improvement from where it started.</p>
 
         <!-- Training Setup -->
         <h3 style="margin-top:32px;">Training Setup &amp; Compute</h3>
@@ -476,13 +477,13 @@ Afterstate:   Board + Action  &rarr;  Slide/Merge  &rarr;  Afterstate  &rarr;  V
           <div class="accordion-item">
             <button class="accordion-header" onclick="toggleAccordion(this)" aria-expanded="false" aria-controls="acc-limit-compute">Compute Constraints</button>
             <div class="accordion-body" id="acc-limit-compute" role="region">
-              <p>Training was limited to a single consumer GPU. State-of-the-art 2048 agents (like n-tuple networks) are typically trained for <strong>millions</strong> of games. This agent saw ~200K games total &mdash; 1&ndash;2 orders of magnitude fewer. More compute would almost certainly improve performance, especially for discovering rare high-tile strategies that require seeing many games to learn.</p>
+              <p>Training was limited to a single consumer GPU. State-of-the-art 2048 agents (like n-tuple networks) are typically trained for millions of games. This agent saw ~200K games total &mdash; 1&ndash;2 orders of magnitude fewer. More compute would almost certainly improve performance, especially for discovering rare high-tile strategies that require seeing many games to learn.</p>
             </div>
           </div>
           <div class="accordion-item">
             <button class="accordion-header" onclick="toggleAccordion(this)" aria-expanded="false" aria-controls="acc-limit-ceiling">Performance Ceiling</button>
             <div class="accordion-body" id="acc-limit-ceiling" role="region">
-              <p>The best n-tuple network agents achieve the <strong>32,768 tile</strong> and average 400,000+ points. This DQN agent maxes out at 4096 with ~21K average. The gap is partly architectural: n-tuple networks use hand-crafted tile-pattern features with billions of weights stored in lookup tables, which is extremely sample-efficient for 2048's specific structure. DQN trades that specialization for generality.</p>
+              <p>The best n-tuple network agents achieve the 32,768 tile and average 400,000+ points. This DQN agent maxes out at 4096 with ~21K average. The gap is partly architectural: n-tuple networks use hand-crafted tile-pattern features with billions of weights stored in lookup tables, which is extremely sample-efficient for 2048's specific structure. DQN trades that specialization for generality.</p>
             </div>
           </div>
           <div class="accordion-item">

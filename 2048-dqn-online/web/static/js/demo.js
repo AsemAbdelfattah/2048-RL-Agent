@@ -14,10 +14,17 @@ let replayPlaying = false;
 let replayTimer = null;
 let replaySpeed = 300;
 
+function getDemoBoardSize() {
+  const chrome = 150; // header + nav + section padding
+  const available = window.innerHeight - chrome;
+  return Math.max(340, Math.min(560, available));
+}
+
 function initDemo() {
-  demoRenderer = new BoardRenderer('demo-board', { size: 400 });
+  const size = getDemoBoardSize();
+  demoRenderer = new BoardRenderer('demo-board', { size });
   if (document.getElementById('replay-board')) {
-    replayRenderer = new BoardRenderer('replay-board', { size: 400 });
+    replayRenderer = new BoardRenderer('replay-board', { size });
     fetchReplayList();
   }
   newDemoGame();
@@ -56,6 +63,8 @@ function newDemoGame() {
   demoPlaying = false;
   demoRenderer.setBoard(demoBoard);
   updateDemoStats();
+  // Reset quantile card state so they rebuild for the new game
+  _qInitialized = false;
   fetchInitialQuantiles();
 }
 
@@ -93,13 +102,13 @@ function startDemoPlay() {
     newDemoGame();
   }
   demoPlaying = true;
-  document.getElementById('btn-demo-play').innerHTML = '&#9646;&#9646; Pause';
+  document.getElementById('btn-demo-play').textContent = 'Pause';
   demoTick();
 }
 
 function stopDemoPlay() {
   demoPlaying = false;
-  document.getElementById('btn-demo-play').innerHTML = '&#9654; Play';
+  document.getElementById('btn-demo-play').textContent = 'Play';
   if (demoTimer) { clearTimeout(demoTimer); demoTimer = null; }
 }
 
@@ -115,6 +124,9 @@ async function demoTick() {
     const data = await resp.json();
 
     if (!demoPlaying) return;
+
+    // Always update quantile visualization if data is present
+    if (data.quantiles) renderQuantiles(data);
 
     if (data.action === -1) {
       stopDemoPlay();
@@ -138,9 +150,6 @@ async function demoTick() {
 
     demoRenderer.animateMove(oldBoard, data.action, demoBoard, spawnPos);
     updateDemoStats(ACTION_ARROWS[data.action]);
-
-    // Update quantile visualization
-    renderQuantiles(data);
 
     if (getLegalActions(demoBoard).length === 0) {
       stopDemoPlay();
@@ -259,14 +268,14 @@ function toggleReplayPlay() {
 function startReplayPlay() {
   if (!replayData) return;
   replayPlaying = true;
-  document.getElementById('btn-replay-play').innerHTML = '&#9646;&#9646; Pause';
+  document.getElementById('btn-replay-play').textContent = 'Pause';
   if (replayIdx >= replayData.steps.length - 1) replayIdx = 0;
   replayTick();
 }
 
 function stopReplayPlay() {
   replayPlaying = false;
-  document.getElementById('btn-replay-play').innerHTML = '&#9654; Play';
+  document.getElementById('btn-replay-play').textContent = 'Play';
   if (replayTimer) { clearTimeout(replayTimer); replayTimer = null; }
 }
 
@@ -290,7 +299,35 @@ const Q_ACTION_LABELS = ['\u2191 Up', '\u2192 Right', '\u2193 Down', '\u2190 Lef
 const Q_ACTION_COLORS = ['#00d4ff', '#a78bfa', '#f87171', '#4ade80'];
 
 let _qCardCache = {};
-let _qLastActions = '';
+let _qInitialized = false;
+
+// Display order: Up, Right, Left, Down (so Down is below Left)
+const Q_DISPLAY_ORDER = [0, 1, 3, 2];
+
+// Build all 4 action cards once; never tear down during gameplay
+function _ensureQuantileCards(container) {
+  if (_qInitialized) return false;
+  container.innerHTML = '';
+  _qCardCache = {};
+  for (const a of Q_DISPLAY_ORDER) {
+    const card = document.createElement('div');
+    card.className = 'quantile-card';
+
+    const header = document.createElement('div');
+    header.className = 'quantile-card-header';
+    card.appendChild(header);
+
+    const canvas = document.createElement('canvas');
+    canvas.className = 'quantile-canvas';
+    canvas.setAttribute('role', 'img');
+    card.appendChild(canvas);
+
+    container.appendChild(card);
+    _qCardCache[a] = { card, header, canvas };
+  }
+  _qInitialized = true;
+  return true; // DOM was just built
+}
 
 function renderQuantiles(data) {
   const container = document.getElementById('quantile-charts');
@@ -302,9 +339,10 @@ function renderQuantiles(data) {
 
   const actions = Object.keys(quantiles).map(Number).sort();
   if (actions.length === 0) {
-    container.innerHTML = '<div class="quantile-empty">No data yet</div>';
-    _qCardCache = {};
-    _qLastActions = '';
+    // No data — keep previous charts visible
+    if (!_qInitialized) {
+      container.innerHTML = '<div class="quantile-empty">No data yet</div>';
+    }
     return;
   }
 
@@ -320,48 +358,36 @@ function renderQuantiles(data) {
   globalMin -= range * 0.1;
   globalMax += range * 0.1;
 
-  const actionsKey = actions.join(',');
-  let domRebuilt = false;
-  if (actionsKey !== _qLastActions) {
-    container.innerHTML = '';
-    _qCardCache = {};
-    _qLastActions = actionsKey;
-    domRebuilt = true;
-
-    actions.forEach(a => {
-      const card = document.createElement('div');
-      card.className = 'quantile-card';
-
-      const header = document.createElement('div');
-      header.className = 'quantile-card-header';
-      card.appendChild(header);
-
-      const canvas = document.createElement('canvas');
-      canvas.className = 'quantile-canvas';
-      canvas.setAttribute('role', 'img');
-      card.appendChild(canvas);
-
-      container.appendChild(card);
-      _qCardCache[a] = { card, header, canvas };
-    });
-  }
+  const domRebuilt = _ensureQuantileCards(container);
 
   function updateCards() {
-    actions.forEach(a => {
+    for (let a = 0; a < 4; a++) {
       const cached = _qCardCache[a];
-      if (!cached) return;
+      if (!cached) continue;
 
       const q = quantiles[a];
+      const isLegal = !!q;
       const mean = biasedValues[a] || 0;
       const isChosen = a === chosenAction;
       const color = Q_ACTION_COLORS[a];
 
-      cached.card.className = 'quantile-card' + (isChosen ? ' chosen' : '');
-      cached.header.innerHTML = `<span class="quantile-action" style="color:${color}">${Q_ACTION_LABELS[a]}${isChosen ? ' \u2713' : ''}</span><span class="quantile-mean">V\u0305 = ${mean.toFixed(1)}</span>`;
-      cached.canvas.setAttribute('aria-label', `${Q_ACTION_LABELS[a]} quantile distribution, mean value ${mean.toFixed(1)}${isChosen ? ', chosen action' : ''}`);
-
-      drawQuantileDistribution(cached.canvas, q, globalMin, globalMax, color, isChosen);
-    });
+      if (isLegal) {
+        cached.card.className = 'quantile-card' + (isChosen ? ' chosen' : '');
+        cached.card.style.opacity = '';
+        cached.header.innerHTML = `<span class="quantile-action" style="color:${color}">${Q_ACTION_LABELS[a]}${isChosen ? ' \u2713' : ''}</span><span class="quantile-mean">V\u0305 = ${mean.toFixed(1)}</span>`;
+        cached.canvas.setAttribute('aria-label', `${Q_ACTION_LABELS[a]} quantile distribution, mean value ${mean.toFixed(1)}${isChosen ? ', chosen action' : ''}`);
+        cached.canvas.style.display = '';
+        drawQuantileDistribution(cached.canvas, q, globalMin, globalMax, color, isChosen);
+      } else {
+        cached.card.className = 'quantile-card disabled';
+        cached.card.style.opacity = '0.35';
+        cached.header.innerHTML = `<span class="quantile-action" style="color:${color}">${Q_ACTION_LABELS[a]}</span><span class="quantile-mean">N/A</span>`;
+        cached.canvas.setAttribute('aria-label', `${Q_ACTION_LABELS[a]} \u2014 illegal move`);
+        // Clear canvas for illegal action
+        const ctx = cached.canvas.getContext('2d');
+        ctx.clearRect(0, 0, cached.canvas.width, cached.canvas.height);
+      }
+    }
   }
 
   if (domRebuilt) {
@@ -374,9 +400,12 @@ function renderQuantiles(data) {
 function drawQuantileDistribution(canvas, quantiles, globalMin, globalMax, color, isChosen) {
   const ctx = canvas.getContext('2d');
   const dpr = window.devicePixelRatio || 1;
+  // Clear inline dimensions so CSS width:100% / height:clamp() takes effect
+  canvas.style.width = '';
+  canvas.style.height = '';
   const rect = canvas.getBoundingClientRect();
-  const W = Math.round(rect.width) || canvas.clientWidth || 280;
-  const H = Math.round(rect.height) || canvas.clientHeight || 48;
+  const W = Math.round(rect.width) || 280;
+  const H = Math.round(rect.height) || 48;
   canvas.width = W * dpr;
   canvas.height = H * dpr;
   canvas.style.width = W + 'px';
