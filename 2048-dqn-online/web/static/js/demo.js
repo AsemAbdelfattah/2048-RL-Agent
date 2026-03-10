@@ -17,6 +17,11 @@ let replaySpeed = 300;
 function getDemoBoardSize() {
   const chrome = 150; // header + nav + section padding
   const available = window.innerHeight - chrome;
+  // On mobile (stacked layout), use a smaller board to leave room for controls & quantiles
+  if (window.innerWidth <= 768) {
+    const mobileMax = Math.min(window.innerWidth - 32, 360);
+    return Math.max(260, Math.min(mobileMax, available * 0.45));
+  }
   return Math.max(340, Math.min(560, available));
 }
 

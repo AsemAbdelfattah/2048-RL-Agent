@@ -1383,16 +1383,18 @@ input[type="range"]::-webkit-slider-thumb {
     flex-direction: column;
     align-items: center;
     width: 100%;
+    gap: 10px;
   }
 
   .quantile-panel {
     max-width: 100%;
     min-width: unset;
+    width: 100%;
   }
 
   #demo-mode .board-container {
     width: 100%;
-    max-width: 400px;
+    max-width: min(400px, calc(100vw - 32px));
   }
 
   .side-panel {
@@ -1401,11 +1403,27 @@ input[type="range"]::-webkit-slider-thumb {
     justify-content: center;
     min-width: unset;
     width: 100%;
+    max-width: 400px;
+    gap: 6px;
   }
 
   .side-panel .stat-box {
     flex: 1 1 auto;
-    min-width: 80px;
+    min-width: 70px;
+    padding: 8px 10px;
+  }
+
+  .side-panel .stat-box .value {
+    font-size: 1.2rem;
+  }
+
+  .side-panel .stat-box .label {
+    font-size: 0.65rem;
+  }
+
+  .side-panel .stat-row {
+    flex: 1 1 100%;
+    gap: 6px;
   }
 
   .side-panel .slider-group {
@@ -1422,24 +1440,36 @@ input[type="range"]::-webkit-slider-thumb {
     min-width: 0;
   }
 
+  .quantile-charts {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+
   .quantile-card {
-    padding: 8px 10px;
+    padding: 6px 8px;
   }
 
   .quantile-canvas {
-    height: 44px;
+    height: 40px;
   }
 
   .quantile-action {
-    font-size: 0.68rem;
+    font-size: 0.65rem;
   }
 
   .quantile-mean {
-    font-size: 0.62rem;
+    font-size: 0.6rem;
   }
 
   .quantile-desc {
+    font-size: 0.7rem;
+    margin-bottom: 6px;
+  }
+
+  .quantile-title {
     font-size: 0.72rem;
+    margin-bottom: 2px;
   }
 
   .versus-container {
@@ -1639,15 +1669,23 @@ input[type="range"]::-webkit-slider-thumb {
   }
 
   .quantile-card {
-    padding: 6px 8px;
+    padding: 5px 6px;
   }
 
   .quantile-canvas {
-    height: 36px;
+    height: 32px;
   }
 
   .quantile-title {
-    font-size: 0.72rem;
+    font-size: 0.68rem;
+  }
+
+  .quantile-action {
+    font-size: 0.6rem;
+  }
+
+  .quantile-mean {
+    font-size: 0.55rem;
   }
 }
 
