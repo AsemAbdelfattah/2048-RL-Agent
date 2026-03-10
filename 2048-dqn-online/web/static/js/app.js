@@ -2,7 +2,7 @@
 // APP — Navigation, keyboard routing, shared state
 // ═══════════════════════════════════════════════════════════════
 
-let currentMode = 'demo';
+let currentMode = 'learn';
 let demoInited = false;
 let versusInited = false;
 let learnInited = false;
@@ -10,8 +10,15 @@ let learnInited = false;
 function switchMode(mode) {
   currentMode = mode;
 
-  document.querySelectorAll('.nav-tab').forEach(t => t.classList.remove('active'));
-  document.querySelector(`.nav-tab[data-mode="${mode}"]`).classList.add('active');
+  document.querySelectorAll('.nav-tab').forEach(t => {
+    t.classList.remove('active');
+    t.setAttribute('aria-selected', 'false');
+    t.setAttribute('tabindex', '-1');
+  });
+  const activeTab = document.querySelector(`.nav-tab[data-mode="${mode}"]`);
+  activeTab.classList.add('active');
+  activeTab.setAttribute('aria-selected', 'true');
+  activeTab.setAttribute('tabindex', '0');
 
   document.querySelectorAll('.mode-section').forEach(s => s.classList.remove('active'));
   document.getElementById(mode + '-mode').classList.add('active');
@@ -42,11 +49,46 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// ── Init first mode on load ──────────────────────────────────
+// ── Tab keyboard navigation (arrow keys between tabs) ────────
 
 document.addEventListener('DOMContentLoaded', () => {
+  const tablist = document.querySelector('[role="tablist"]');
+  if (tablist) {
+    tablist.addEventListener('keydown', (e) => {
+      const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+      const currentIdx = tabs.indexOf(document.activeElement);
+      if (currentIdx === -1) return;
+
+      let newIdx;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        newIdx = (currentIdx + 1) % tabs.length;
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        newIdx = (currentIdx - 1 + tabs.length) % tabs.length;
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        newIdx = 0;
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        newIdx = tabs.length - 1;
+      } else {
+        return;
+      }
+
+      tabs[newIdx].focus();
+      tabs[newIdx].click();
+    });
+  }
+
+  initLearn();
+  learnInited = true;
+
+  // Preload demo and versus so a game is ready when the user switches tabs
   initDemo();
   demoInited = true;
+  initVersus();
+  versusInited = true;
 });
 
 // ── Responsive board scaling ─────────────────────────────────
@@ -113,8 +155,66 @@ window.addEventListener('orientationchange', () => {
   }, { passive: false });
 })();
 
+// ── Toast notifications ──────────────────────────────────────
+
+function showToast(message, type = 'error', duration = 4000) {
+  const container = document.getElementById('toast-container');
+  if (!container) return;
+
+  const toast = document.createElement('div');
+  toast.className = `toast toast-${type}`;
+  toast.setAttribute('role', type === 'error' ? 'alert' : 'status');
+  toast.innerHTML = `<span class="toast-icon" aria-hidden="true">${type === 'error' ? '\u26A0' : type === 'success' ? '\u2713' : '\u24D8'}</span><span class="toast-msg">${message}</span>`;
+  container.appendChild(toast);
+
+  requestAnimationFrame(() => toast.classList.add('visible'));
+
+  setTimeout(() => {
+    toast.classList.remove('visible');
+    toast.addEventListener('transitionend', () => toast.remove());
+  }, duration);
+}
+
+async function apiFetch(url, options = {}) {
+  let resp;
+  try {
+    resp = await fetch(url, options);
+  } catch (e) {
+    showToast('Network error \u2014 check your connection', 'error');
+    throw e;
+  }
+
+  if (!resp.ok) {
+    let msg = `Server error (${resp.status})`;
+    try {
+      const body = await resp.clone().json();
+      if (body.error) msg = body.error;
+    } catch (_) {}
+
+    if (resp.status === 503) {
+      showToast('AI model not loaded \u2014 train a model first', 'error', 6000);
+    } else if (resp.status === 404) {
+      showToast('Session expired \u2014 start a new game', 'error');
+    } else {
+      showToast(msg, 'error');
+    }
+    throw new Error(msg);
+  }
+
+  return resp;
+}
+
 // ── Utility ──────────────────────────────────────────────────
 
 function formatNumber(n) {
   return n.toLocaleString();
+}
+
+// ── Screen reader announcements ─────────────────────────────
+
+function announce(message) {
+  const el = document.getElementById('sr-announcements');
+  if (!el) return;
+  el.textContent = '';
+  requestAnimationFrame(() => { el.textContent = message; });
 }

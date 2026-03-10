@@ -16,9 +16,11 @@ let replaySpeed = 300;
 
 function initDemo() {
   demoRenderer = new BoardRenderer('demo-board', { size: 400 });
-  replayRenderer = new BoardRenderer('replay-board', { size: 400 });
+  if (document.getElementById('replay-board')) {
+    replayRenderer = new BoardRenderer('replay-board', { size: 400 });
+    fetchReplayList();
+  }
   newDemoGame();
-  fetchReplayList();
 }
 
 // ── Sub-mode switching ───────────────────────────────────────
@@ -54,6 +56,21 @@ function newDemoGame() {
   demoPlaying = false;
   demoRenderer.setBoard(demoBoard);
   updateDemoStats();
+  fetchInitialQuantiles();
+}
+
+async function fetchInitialQuantiles() {
+  try {
+    const resp = await apiFetch('/api/move', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ board: demoBoard }),
+    });
+    const data = await resp.json();
+    renderQuantiles(data);
+  } catch (e) {
+    // Silently ignore — quantiles will populate once user hits Play
+  }
 }
 
 function updateDemoStats(actionName) {
@@ -90,7 +107,7 @@ async function demoTick() {
   if (!demoPlaying) return;
 
   try {
-    const resp = await fetch('/api/move', {
+    const resp = await apiFetch('/api/move', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ board: demoBoard }),
@@ -102,6 +119,7 @@ async function demoTick() {
     if (data.action === -1) {
       stopDemoPlay();
       updateDemoStats('Game Over');
+      if (typeof announce === 'function') announce(`AI game over. Score: ${formatNumber(demoScore)}, Max tile: ${maxTile(demoBoard)}.`);
       return;
     }
 
@@ -120,6 +138,9 @@ async function demoTick() {
 
     demoRenderer.animateMove(oldBoard, data.action, demoBoard, spawnPos);
     updateDemoStats(ACTION_ARROWS[data.action]);
+
+    // Update quantile visualization
+    renderQuantiles(data);
 
     if (getLegalActions(demoBoard).length === 0) {
       stopDemoPlay();
@@ -258,6 +279,180 @@ function replayTick() {
   replayIdx++;
   showReplayFrame(true);
   replayTimer = setTimeout(replayTick, replaySpeed);
+}
+
+
+// ═══════════════════════════════════════════════════════════════
+// QUANTILE DISTRIBUTION VISUALIZATION
+// ═══════════════════════════════════════════════════════════════
+
+const Q_ACTION_LABELS = ['\u2191 Up', '\u2192 Right', '\u2193 Down', '\u2190 Left'];
+const Q_ACTION_COLORS = ['#00d4ff', '#a78bfa', '#f87171', '#4ade80'];
+
+let _qCardCache = {};
+let _qLastActions = '';
+
+function renderQuantiles(data) {
+  const container = document.getElementById('quantile-charts');
+  if (!container) return;
+
+  const quantiles = data.quantiles || {};
+  const biasedValues = data.biased_values || {};
+  const chosenAction = data.action;
+
+  const actions = Object.keys(quantiles).map(Number).sort();
+  if (actions.length === 0) {
+    container.innerHTML = '<div class="quantile-empty">No data yet</div>';
+    _qCardCache = {};
+    _qLastActions = '';
+    return;
+  }
+
+  let globalMin = Infinity, globalMax = -Infinity;
+  actions.forEach(a => {
+    const q = quantiles[a];
+    q.forEach(v => {
+      if (v < globalMin) globalMin = v;
+      if (v > globalMax) globalMax = v;
+    });
+  });
+  const range = globalMax - globalMin || 1;
+  globalMin -= range * 0.1;
+  globalMax += range * 0.1;
+
+  const actionsKey = actions.join(',');
+  let domRebuilt = false;
+  if (actionsKey !== _qLastActions) {
+    container.innerHTML = '';
+    _qCardCache = {};
+    _qLastActions = actionsKey;
+    domRebuilt = true;
+
+    actions.forEach(a => {
+      const card = document.createElement('div');
+      card.className = 'quantile-card';
+
+      const header = document.createElement('div');
+      header.className = 'quantile-card-header';
+      card.appendChild(header);
+
+      const canvas = document.createElement('canvas');
+      canvas.className = 'quantile-canvas';
+      canvas.setAttribute('role', 'img');
+      card.appendChild(canvas);
+
+      container.appendChild(card);
+      _qCardCache[a] = { card, header, canvas };
+    });
+  }
+
+  function updateCards() {
+    actions.forEach(a => {
+      const cached = _qCardCache[a];
+      if (!cached) return;
+
+      const q = quantiles[a];
+      const mean = biasedValues[a] || 0;
+      const isChosen = a === chosenAction;
+      const color = Q_ACTION_COLORS[a];
+
+      cached.card.className = 'quantile-card' + (isChosen ? ' chosen' : '');
+      cached.header.innerHTML = `<span class="quantile-action" style="color:${color}">${Q_ACTION_LABELS[a]}${isChosen ? ' \u2713' : ''}</span><span class="quantile-mean">V\u0305 = ${mean.toFixed(1)}</span>`;
+      cached.canvas.setAttribute('aria-label', `${Q_ACTION_LABELS[a]} quantile distribution, mean value ${mean.toFixed(1)}${isChosen ? ', chosen action' : ''}`);
+
+      drawQuantileDistribution(cached.canvas, q, globalMin, globalMax, color, isChosen);
+    });
+  }
+
+  if (domRebuilt) {
+    requestAnimationFrame(updateCards);
+  } else {
+    updateCards();
+  }
+}
+
+function drawQuantileDistribution(canvas, quantiles, globalMin, globalMax, color, isChosen) {
+  const ctx = canvas.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  const W = Math.round(rect.width) || canvas.clientWidth || 280;
+  const H = Math.round(rect.height) || canvas.clientHeight || 48;
+  canvas.width = W * dpr;
+  canvas.height = H * dpr;
+  canvas.style.width = W + 'px';
+  canvas.style.height = H + 'px';
+  ctx.scale(dpr, dpr);
+
+  const range = globalMax - globalMin || 1;
+  const pad = { left: 4, right: 4, top: 6, bottom: 14 };
+  const cW = W - pad.left - pad.right;
+  const cH = H - pad.top - pad.bottom;
+
+  ctx.fillStyle = 'rgba(18, 18, 31, 0.6)';
+  ctx.fillRect(0, 0, W, H);
+
+  const alpha = isChosen ? 0.6 : 0.35;
+  const fillAlpha = isChosen ? 0.2 : 0.08;
+
+  const numBins = 25;
+  const bins = new Array(numBins).fill(0);
+  quantiles.forEach(v => {
+    const normalized = (v - globalMin) / range;
+    const bin = Math.min(numBins - 1, Math.max(0, Math.floor(normalized * numBins)));
+    bins[bin]++;
+  });
+  const maxBin = Math.max(...bins, 1);
+
+  const barW = cW / numBins;
+
+  ctx.beginPath();
+  ctx.moveTo(pad.left, pad.top + cH);
+  for (let i = 0; i < numBins; i++) {
+    const x = pad.left + i * barW + barW / 2;
+    const barH = (bins[i] / maxBin) * cH;
+    const y = pad.top + cH - barH;
+    ctx.lineTo(x, y);
+  }
+  ctx.lineTo(pad.left + cW, pad.top + cH);
+  ctx.closePath();
+  ctx.fillStyle = color + Math.round(fillAlpha * 255).toString(16).padStart(2, '0');
+  ctx.fill();
+
+  ctx.beginPath();
+  for (let i = 0; i < numBins; i++) {
+    const x = pad.left + i * barW + barW / 2;
+    const barH = (bins[i] / maxBin) * cH;
+    const y = pad.top + cH - barH;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.strokeStyle = color;
+  ctx.lineWidth = isChosen ? 2 : 1.2;
+  ctx.stroke();
+
+  ctx.fillStyle = color + (isChosen ? 'aa' : '55');
+  quantiles.forEach(v => {
+    const x = pad.left + ((v - globalMin) / range) * cW;
+    ctx.fillRect(x - 0.5, pad.top + cH + 2, 1, 4);
+  });
+
+  const meanVal = quantiles.reduce((s, v) => s + v, 0) / quantiles.length;
+  const meanX = pad.left + ((meanVal - globalMin) / range) * cW;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([3, 3]);
+  ctx.beginPath();
+  ctx.moveTo(meanX, pad.top);
+  ctx.lineTo(meanX, pad.top + cH);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.fillStyle = '#5a5a7a';
+  ctx.font = '9px Inter, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(globalMin.toFixed(0), pad.left, H - 1);
+  ctx.textAlign = 'right';
+  ctx.fillText(globalMax.toFixed(0), W - pad.right, H - 1);
 }
 
 

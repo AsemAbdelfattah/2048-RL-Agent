@@ -37,6 +37,8 @@ class BoardRenderer {
     this.container.appendChild(this.tileLayer);
 
     requestAnimationFrame(() => this._fitToParent());
+    this._resizeHandler = () => this._fitToParent();
+    window.addEventListener('resize', this._resizeHandler);
   }
 
   _fitToParent() {

@@ -81,11 +81,14 @@ def ai_move():
     if not legal_actions:
         return jsonify({"action": -1, "action_name": "Game Over", "legal": []})
 
-    action = _agent.select_action(board, legal_actions)
+    result = _agent.select_action_detailed(board, legal_actions)
     return jsonify({
-        "action": action,
-        "action_name": ACTION_NAMES[action],
+        "action": result["action"],
+        "action_name": ACTION_NAMES[result["action"]],
         "legal": legal_actions,
+        "quantiles": result["quantiles"],
+        "values": result["values"],
+        "biased_values": result["biased_values"],
     })
 
 
@@ -115,6 +118,19 @@ def game_move():
     return jsonify(result)
 
 
+@app.route("/api/game/ai-move", methods=["POST"])
+def ai_game_move():
+    data = request.get_json()
+    session_id = data.get("session_id")
+
+    session = _sessions.get(session_id)
+    if session is None:
+        return jsonify({"error": "Session not found"}), 404
+
+    result = session.process_ai_move()
+    return jsonify(result)
+
+
 @app.route("/api/training-history")
 def training_history():
     if os.path.isfile(HISTORY_PATH):
@@ -137,4 +153,4 @@ if __name__ == "__main__":
     print(f"\n2048 DQN Web App running at http://0.0.0.0:{port}")
     print("Press Ctrl+C to stop\n")
 
-    app.run(host="0.0.0.0", port=port, debug=False)
+    app.run(host="0.0.0.0", port=port, debug=True)

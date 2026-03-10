@@ -11,6 +11,10 @@ run = ["sh", "-c", "cd 2048-dqn-online/web && python3 app.py"]
 localPort = 5000
 externalPort = 80
 
+[[ports]]
+localPort = 5001
+externalPort = 3000
+
 [nix]
 channel = "stable-24_05"
 [nix.pkgs]

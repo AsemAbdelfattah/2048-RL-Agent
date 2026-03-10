@@ -166,6 +166,56 @@ class GameSession:
             "move_count": self.move_count,
         }
 
+    def process_ai_move(self):
+        """Process just the AI's next move (human board managed client-side).
+        Returns result dict or None if AI game is already over."""
+        if self.ai_game_over:
+            return {"ai_action": -1, "ai_game_over": True, "ai_board": self.ai_board.tolist(),
+                    "ai_score": self.ai_score, "ai_spawn": None, "move_count": self.move_count}
+
+        from game import Game2048
+
+        ai_action = self._get_precomputed_ai_action()
+
+        a_spawn_pos = None
+        spawn_val = 0
+
+        if ai_action >= 0:
+            new_ai, a_score = Game2048._move(self.ai_board, ai_action)
+            self.ai_board = new_ai
+            self.ai_score += int(a_score)
+
+            # Spawn on AI board
+            a_empty = list(zip(*np.where(self.ai_board == 0)))
+            if a_empty:
+                a_idx = self.rng.randint(len(a_empty))
+                a_spawn_pos = a_empty[a_idx]
+                spawn_val = 2 if self.rng.random() < 0.9 else 4
+                self.ai_board[a_spawn_pos[0], a_spawn_pos[1]] = spawn_val
+        else:
+            self.ai_game_over = True
+
+        self.move_count += 1
+
+        # Check AI game over
+        if not self.ai_game_over:
+            ai_legal = self._get_legal_actions(self.ai_board)
+            self.ai_game_over = len(ai_legal) == 0
+
+        # Pre-compute next AI action
+        if not self.ai_game_over:
+            self._precompute_ai_action()
+
+        return {
+            "ai_action": ai_action,
+            "ai_action_name": ACTION_NAMES[ai_action] if ai_action >= 0 else "Game Over",
+            "ai_board": self.ai_board.tolist(),
+            "ai_score": self.ai_score,
+            "ai_spawn": [int(a_spawn_pos[0]), int(a_spawn_pos[1]), spawn_val] if a_spawn_pos is not None else None,
+            "ai_game_over": self.ai_game_over,
+            "move_count": self.move_count,
+        }
+
     def get_init_state(self):
         return {
             "session_id": self.id,

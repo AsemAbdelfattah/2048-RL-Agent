@@ -79,7 +79,17 @@ function renderEncodingDemo() {
 
     const wrapper = document.createElement('div');
     wrapper.className = 'channel-mini';
+    wrapper.setAttribute('role', 'button');
+    wrapper.setAttribute('tabindex', '0');
+    wrapper.setAttribute('aria-label', `Channel ${channelNames[i]}`);
+    wrapper.setAttribute('aria-pressed', 'false');
     wrapper.onclick = () => selectChannel(i, channels);
+    wrapper.onkeydown = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        selectChannel(i, channels);
+      }
+    };
 
     const label = document.createElement('div');
     label.className = 'ch-label';
@@ -98,22 +108,30 @@ function renderEncodingDemo() {
     wrapper.appendChild(grid);
     gridEl.appendChild(wrapper);
   });
+
+  // Pre-select the "4" channel (index 2 = log2(4))
+  selectChannel(2, channels);
 }
 
 function selectChannel(chIdx, channels) {
   selectedChannel = selectedChannel === chIdx ? -1 : chIdx;
 
-  // Update mini-grid highlights
-  document.querySelectorAll('.channel-mini').forEach(el => el.classList.remove('active'));
+  // Update mini-grid highlights and aria-pressed
+  const minis = document.querySelectorAll('.channel-mini');
+  minis.forEach(el => {
+    el.classList.remove('active');
+    el.setAttribute('aria-pressed', 'false');
+  });
   if (selectedChannel >= 0) {
-    const minis = document.querySelectorAll('.channel-mini');
     minis.forEach((el, i) => {
-      // Find which channel index this mini represents
       const label = el.querySelector('.ch-label').textContent;
       const names = ['Empty', '2', '4', '8', '16', '32', '64', '128',
                      '256', '512', '1024', '2048', '4096', '8192', '16384', '32768'];
       const idx = names.indexOf(label);
-      if (idx === selectedChannel) el.classList.add('active');
+      if (idx === selectedChannel) {
+        el.classList.add('active');
+        el.setAttribute('aria-pressed', 'true');
+      }
     });
   }
 
@@ -137,7 +155,7 @@ function selectChannel(chIdx, channels) {
 
 async function fetchTrainingHistory() {
   try {
-    const resp = await fetch('/api/training-history');
+    const resp = await apiFetch('/api/training-history');
     const data = await resp.json();
     versionData = data.versions;
     drawVersionChart();
@@ -274,7 +292,8 @@ function showVersionDetail(v) {
 
 function toggleAccordion(header) {
   const item = header.parentElement;
-  item.classList.toggle('open');
+  const isOpen = item.classList.toggle('open');
+  header.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
 }
 
 
@@ -294,9 +313,15 @@ function initScrollSpy() {
   const observer = new IntersectionObserver((entries) => {
     entries.forEach(entry => {
       if (entry.isIntersecting) {
-        links.forEach(l => l.classList.remove('active'));
+        links.forEach(l => {
+          l.classList.remove('active');
+          l.removeAttribute('aria-current');
+        });
         const link = document.querySelector(`.learn-nav a[href="#${entry.target.id}"]`);
-        if (link) link.classList.add('active');
+        if (link) {
+          link.classList.add('active');
+          link.setAttribute('aria-current', 'true');
+        }
       }
     });
   }, { threshold: 0.3 });
