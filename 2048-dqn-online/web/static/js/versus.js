@@ -18,10 +18,27 @@ let vsAnimLock = false;
 // Async AI pipeline
 let vsAiQueue = 0;       // number of AI moves to fetch
 let vsAiFetching = false; // true while processing the queue
+let vsAiPrefetch = null;  // in-flight prefetch promise
 let vsHumanDone = false;
 let vsAiDone = false;
 
 const BOARD_SIZE_VS = 400;
+
+// Cached DOM refs for stats
+let _vsStatEls = null;
+function _getVsStatEls() {
+  if (!_vsStatEls) {
+    _vsStatEls = {
+      humanScore: document.getElementById('vs-human-score'),
+      humanMax:   document.getElementById('vs-human-max'),
+      humanMoves: document.getElementById('vs-human-moves'),
+      aiScore:    document.getElementById('vs-ai-score'),
+      aiMax:      document.getElementById('vs-ai-max'),
+      aiMoves:    document.getElementById('vs-ai-moves'),
+    };
+  }
+  return _vsStatEls;
+}
 
 function initVersus() {
   vsHumanRenderer = new BoardRenderer('versus-human-board', { size: BOARD_SIZE_VS });
@@ -36,6 +53,7 @@ async function newVersusGame() {
   vsAiDone = false;
   vsAiQueue = 0;
   vsAiFetching = false;
+  vsAiPrefetch = null;
   vsHumanScore = 0;
   vsAiScore = 0;
   vsMoveCount = 0;
@@ -63,12 +81,13 @@ async function newVersusGame() {
 }
 
 function updateVsStats() {
-  document.getElementById('vs-human-score').textContent = formatNumber(vsHumanScore);
-  document.getElementById('vs-human-max').textContent = maxTile(vsHumanBoard || emptyBoard());
-  document.getElementById('vs-human-moves').textContent = vsMoveCount;
-  document.getElementById('vs-ai-score').textContent = formatNumber(vsAiScore);
-  document.getElementById('vs-ai-max').textContent = maxTile(vsAiBoard || emptyBoard());
-  document.getElementById('vs-ai-moves').textContent = vsMoveCount;
+  const els = _getVsStatEls();
+  els.humanScore.textContent = formatNumber(vsHumanScore);
+  els.humanMax.textContent = maxTile(vsHumanBoard || emptyBoard());
+  els.humanMoves.textContent = vsMoveCount;
+  els.aiScore.textContent = formatNumber(vsAiScore);
+  els.aiMax.textContent = maxTile(vsAiBoard || emptyBoard());
+  els.aiMoves.textContent = vsMoveCount;
 }
 
 // ── Human move (fully client-side, instant) ─────────────────
@@ -80,9 +99,10 @@ function versusHumanMove(action) {
   const legal = getLegalActions(vsHumanBoard);
   if (!legal.includes(action)) return;
 
-  // Brief animation lock (minimum time for visual slide)
+  // Scale animation lock with queue depth — shorter when AI needs to catch up
+  const animDur = vsAiQueue > 1 ? Math.max(40, Math.round(ANIM_MS * 0.4)) : ANIM_MS;
   vsAnimLock = true;
-  setTimeout(() => { vsAnimLock = false; }, ANIM_MS);
+  setTimeout(() => { vsAnimLock = false; }, animDur);
 
   // Apply move using client-side engine
   const oldHuman = copyBoard(vsHumanBoard);
@@ -94,7 +114,7 @@ function versusHumanMove(action) {
   const spawnPos = spawnTile(vsHumanBoard);
 
   // Animate immediately (slide + spawn)
-  vsHumanRenderer.animateMove(oldHuman, action, vsHumanBoard, spawnPos);
+  vsHumanRenderer.animateMove(oldHuman, action, vsHumanBoard, spawnPos, animDur);
 
   vsMoveCount++;
   updateVsStats();
@@ -113,8 +133,21 @@ function versusHumanMove(action) {
 
 // ── Async AI pipeline (non-blocking) ────────────────────────
 
+function fetchAiMove() {
+  return apiFetch('/api/game/ai-move', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: vsSessionId }),
+  }).then(r => r.json());
+}
+
 function enqueueAiMove() {
   vsAiQueue++;
+  if (!vsSessionId) return; // session not ready yet
+  // Start prefetching immediately so it runs in parallel with human's animation
+  if (!vsAiPrefetch && !vsAiFetching) {
+    vsAiPrefetch = fetchAiMove();
+  }
   if (vsAiFetching) return; // queue will drain when current fetch completes
   drainAiQueue();
 }
@@ -125,24 +158,35 @@ async function drainAiQueue() {
   while (vsAiQueue > 0 && !vsAiDone) {
     vsAiQueue--;
 
-    try {
-      const resp = await apiFetch('/api/game/ai-move', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session_id: vsSessionId }),
-      });
+    if (!vsSessionId) { vsAiFetching = false; return; }
 
-      const data = await resp.json();
+    try {
+      // Use prefetch if available, otherwise fetch fresh
+      const dataPromise = vsAiPrefetch || fetchAiMove();
+      vsAiPrefetch = null;
+
+      const data = await dataPromise;
 
       // Animate AI board
       if (data.ai_action >= 0) {
         const oldAi = copyBoard(vsAiBoard);
         vsAiBoard = data.ai_board;
         vsAiScore = data.ai_score;
+
+        // Scale animation: shorter when queue is backed up
+        const animDur = vsAiQueue > 0 ? Math.max(40, Math.round(ANIM_MS * 0.4)) : ANIM_MS;
         vsAiRenderer.animateMove(
           oldAi, data.ai_action, vsAiBoard,
-          data.ai_spawn ? [data.ai_spawn[0], data.ai_spawn[1]] : null
+          data.ai_spawn ? [data.ai_spawn[0], data.ai_spawn[1]] : null,
+          animDur
         );
+
+        // If more moves queued, prefetch next while animation plays,
+        // then wait for animation to finish before applying
+        if (vsAiQueue > 0 && !vsAiDone) {
+          vsAiPrefetch = fetchAiMove();
+          await new Promise(resolve => setTimeout(resolve, animDur + 10));
+        }
       }
 
       updateVsStats();

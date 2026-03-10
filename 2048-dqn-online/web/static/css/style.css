@@ -1472,9 +1472,14 @@ input[type="range"]::-webkit-slider-thumb {
     margin-bottom: 2px;
   }
 
+  #versus-mode {
+    touch-action: pan-x;
+  }
+
   .versus-container {
     grid-template-columns: 1fr;
     gap: 16px;
+    touch-action: none;
   }
 
   .versus-divider {

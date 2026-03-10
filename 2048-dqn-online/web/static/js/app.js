@@ -119,17 +119,19 @@ window.addEventListener('orientationchange', () => {
 
   document.addEventListener('touchstart', (e) => {
     if (currentMode !== 'versus') return;
-    // Only handle swipes on/near the human board
-    const humanBoard = document.querySelector('.versus-player.human .board-container');
-    if (!humanBoard || !humanBoard.contains(e.target)) return;
+    // Handle swipes on the versus section (human board area or touch controls)
+    const versusSection = document.getElementById('versus-mode');
+    if (!versusSection || !versusSection.contains(e.target)) return;
+    // Don't capture swipes on buttons
+    if (e.target.closest('button, select, input')) return;
     touchStartX = e.touches[0].clientX;
     touchStartY = e.touches[0].clientY;
   }, { passive: true });
 
   document.addEventListener('touchend', (e) => {
     if (currentMode !== 'versus' || touchStartX === 0) return;
-    const humanBoard = document.querySelector('.versus-player.human .board-container');
-    if (!humanBoard || !humanBoard.contains(e.target)) return;
+    const versusSection = document.getElementById('versus-mode');
+    if (!versusSection || !versusSection.contains(e.target)) return;
 
     const dx = e.changedTouches[0].clientX - touchStartX;
     const dy = e.changedTouches[0].clientY - touchStartY;
@@ -141,7 +143,7 @@ window.addEventListener('orientationchange', () => {
 
     let action;
     if (absDx > absDy) {
-      action = dx > 0 ? 3 : 1; // right : left
+      action = dx > 0 ? 1 : 3; // right : left
     } else {
       action = dy > 0 ? 2 : 0; // down : up
     }
