@@ -2,7 +2,7 @@ run = "cd web && python app.py"
 language = "python3"
 
 [deployment]
-run = ["sh", "-c", "cd web && python app.py"]
+run = ["sh", "-c", "cd web && gunicorn app:app --bind 0.0.0.0:5000 --workers 2 --threads 4 --preload"]
 
 [[ports]]
 localPort = 5000

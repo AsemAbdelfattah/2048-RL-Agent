@@ -21,7 +21,7 @@ let vsAiFetching = false; // true while processing the queue
 let vsHumanDone = false;
 let vsAiDone = false;
 
-const BOARD_SIZE_VS = 320;
+const BOARD_SIZE_VS = 400;
 
 function initVersus() {
   vsHumanRenderer = new BoardRenderer('versus-human-board', { size: BOARD_SIZE_VS });

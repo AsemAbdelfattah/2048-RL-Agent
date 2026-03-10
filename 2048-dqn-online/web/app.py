@@ -33,11 +33,17 @@ CHECKPOINT_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "chec
 
 def _load_agent():
     global _agent
+    if _agent is not None:
+        return
     if os.path.isfile(CHECKPOINT_PATH):
         _agent = InferenceAgent(CHECKPOINT_PATH)
     else:
         print(f"WARNING: Checkpoint not found at {CHECKPOINT_PATH}")
         print("AI moves will fail. Train a model first.")
+
+
+# Load agent at import time so gunicorn workers (with --preload) have it ready
+_load_agent()
 
 
 # ── Routes ────────────────────────────────────────────────────
@@ -148,9 +154,8 @@ if __name__ == "__main__":
 
     port = args.port or int(os.environ.get("PORT", 5000))
 
-    _load_agent()
-
     print(f"\n2048 DQN Web App running at http://0.0.0.0:{port}")
     print("Press Ctrl+C to stop\n")
 
-    app.run(host="0.0.0.0", port=port, debug=True)
+    debug = os.environ.get("FLASK_DEBUG", "0") == "1"
+    app.run(host="0.0.0.0", port=port, debug=debug, threaded=True)

@@ -71,27 +71,41 @@ body {
   overflow-x: hidden;
 }
 
-/* Subtle radial light + grid-pattern background */
+/* Underglow — diffuse light bleeding up from beneath the surface */
 body::before {
   content: '';
   position: fixed;
   inset: 0;
   background:
-    radial-gradient(ellipse 80% 50% at 50% 0%, rgba(0, 212, 255, 0.06), transparent 60%),
-    radial-gradient(ellipse 60% 40% at 80% 100%, rgba(167, 139, 250, 0.04), transparent 50%);
+    /* Primary broad underglow — warm center */
+    radial-gradient(ellipse 90% 50% at 50% 60%, rgba(0, 212, 255, 0.05), transparent 75%),
+    /* Offset cyan pool — slightly left */
+    radial-gradient(ellipse 55% 40% at 30% 45%, rgba(0, 190, 255, 0.045), transparent 70%),
+    /* Purple pool — right side, lower */
+    radial-gradient(ellipse 50% 35% at 70% 55%, rgba(140, 100, 240, 0.04), transparent 65%),
+    /* Small bright hotspot — center-left */
+    radial-gradient(circle 20% at 40% 50%, rgba(0, 212, 255, 0.035), transparent 60%),
+    /* Small warm hotspot — center-right */
+    radial-gradient(circle 18% at 62% 48%, rgba(167, 139, 250, 0.03), transparent 55%),
+    /* Deep purple undertone — lower third */
+    radial-gradient(ellipse 80% 30% at 50% 75%, rgba(100, 60, 180, 0.03), transparent 70%),
+    /* Faint upper ambient — very soft, prevents hard cutoff */
+    radial-gradient(ellipse 60% 25% at 50% 25%, rgba(0, 180, 255, 0.02), transparent 65%);
   pointer-events: none;
   z-index: 0;
 }
 
-/* Grid-pattern overlay */
+/* Grid-pattern overlay with perspective fade */
 body::after {
   content: '';
   position: fixed;
   inset: 0;
   background-image:
-    linear-gradient(rgba(0, 212, 255, 0.015) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(0, 212, 255, 0.015) 1px, transparent 1px);
+    linear-gradient(rgba(0, 212, 255, 0.06) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0, 212, 255, 0.06) 1px, transparent 1px);
   background-size: 48px 48px;
+  -webkit-mask-image: radial-gradient(ellipse 90% 85% at 50% 50%, rgba(0,0,0,1), transparent 95%);
+  mask-image: radial-gradient(ellipse 90% 85% at 50% 50%, rgba(0,0,0,1), transparent 95%);
   pointer-events: none;
   z-index: 0;
 }
@@ -104,7 +118,9 @@ body > * {
 /* ── Header ──────────────────────────────────────────────── */
 .site-header {
   text-align: center;
-  padding: 32px 20px 0;
+  padding: 32px 20px 12px;
+  max-width: 1300px;
+  margin: 0 auto;
 }
 
 .site-header h1 {
@@ -128,17 +144,6 @@ body > * {
   letter-spacing: 0.2px;
 }
 
-.site-header .subtitle {
-  font-family: var(--font-body);
-  color: var(--text-dim);
-  font-size: 0.85rem;
-  font-weight: 400;
-  margin-top: 10px;
-  letter-spacing: 0.2px;
-  max-width: 480px;
-  margin-left: auto;
-  margin-right: auto;
-}
 
 /* ── Navigation Tabs ─────────────────────────────────────── */
 .nav-tabs {
@@ -146,6 +151,8 @@ body > * {
   justify-content: center;
   gap: 6px;
   padding: 16px 20px 12px;
+  max-width: 1300px;
+  margin: 0 auto;
 }
 
 .nav-tab {
@@ -179,7 +186,7 @@ body > * {
 .mode-section {
   display: none;
   padding: 14px 20px 20px;
-  max-width: 1100px;
+  max-width: 1300px;
   margin: 0 auto;
 }
 
@@ -553,7 +560,7 @@ input[type="range"]::-webkit-slider-thumb {
   grid-template-columns: 1fr auto 1fr;
   gap: 24px;
   width: 100%;
-  max-width: 900px;
+  max-width: 1060px;
 }
 
 .versus-player {
@@ -755,7 +762,7 @@ input[type="range"]::-webkit-slider-thumb {
   font-size: 1.05rem;
   font-weight: 600;
   margin: 20px 0 10px;
-  color: var(--text);
+  color: #f0f0ff;
   letter-spacing: 0px;
 }
 
@@ -952,7 +959,7 @@ input[type="range"]::-webkit-slider-thumb {
   font-family: var(--font-heading);
   font-size: 1rem;
   font-weight: 600;
-  color: var(--text);
+  color: #f0f0ff;
   margin-bottom: 8px;
   letter-spacing: 0px;
 }
@@ -1053,7 +1060,7 @@ input[type="range"]::-webkit-slider-thumb {
   font-family: var(--font-heading);
   font-size: 0.85rem;
   font-weight: 600;
-  color: var(--text);
+  color: #f0f0ff;
   margin-bottom: 8px;
   letter-spacing: 0px;
 }
@@ -1290,10 +1297,6 @@ input[type="range"]::-webkit-slider-thumb {
   .site-header h1 {
     font-size: 1.8rem;
     letter-spacing: 2px;
-  }
-
-  .site-header .subtitle {
-    font-size: 0.75rem;
   }
 
   .nav-tabs {
