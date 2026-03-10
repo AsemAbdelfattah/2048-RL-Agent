@@ -1,3 +1,15 @@
-modules = ["nodejs-20"]
+modules = ["python-3.11"]
+
+run = "cd 2048-dqn-online/web && python app.py"
+
+[deployment]
+run = ["sh", "-c", "cd 2048-dqn-online/web && python app.py"]
+
+[[ports]]
+localPort = 5000
+externalPort = 80
+
+[nix]
+
 [agent]
 expertMode = true
