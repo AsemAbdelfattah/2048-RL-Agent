@@ -31,6 +31,7 @@ body {
   color: var(--text);
   min-height: 100vh;
   line-height: 1.6;
+  overflow-x: hidden;
 }
 
 /* Grid-pattern background overlay */
@@ -673,7 +674,12 @@ input[type="range"]::-webkit-slider-thumb {
   line-height: 1.7;
 }
 
-.learn-section strong { color: var(--text); }
+.learn-section strong {
+  font-family: var(--font-heading);
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 0.92em;
+}
 
 /* ── Diagrams and cards ──────────────────────────────────── */
 .diagram-card {
@@ -969,10 +975,66 @@ input[type="range"]::-webkit-slider-thumb {
    RESPONSIVE
    ═══════════════════════════════════════════════════════════ */
 
+/* ── General touch fixes ──────────────────────────────────── */
+.board-container {
+  touch-action: none;
+}
+
+.learn-nav {
+  -webkit-overflow-scrolling: touch;
+}
+
+/* ── Tablet breakpoint ───────────────────────────────────── */
+@media (min-width: 769px) and (max-width: 1024px) {
+  .game-container {
+    gap: 12px;
+  }
+
+  .versus-container {
+    gap: 16px;
+    max-width: 780px;
+  }
+
+  .learn-layout {
+    grid-template-columns: 150px 1fr;
+    gap: 16px;
+  }
+
+  .mode-section {
+    padding: 16px 16px 28px;
+  }
+
+  .side-panel {
+    min-width: 160px;
+  }
+}
+
+/* ── Mobile breakpoint ───────────────────────────────────── */
 @media (max-width: 768px) {
+  .site-header {
+    padding: 20px 12px 0;
+  }
+
   .site-header h1 {
     font-size: 1.8rem;
     letter-spacing: 2px;
+  }
+
+  .site-header .subtitle {
+    font-size: 0.75rem;
+  }
+
+  .nav-tabs {
+    gap: 2px;
+  }
+
+  .nav-tab {
+    padding: 8px 12px;
+    font-size: 0.75rem;
+  }
+
+  .mode-section {
+    padding: 12px 8px 20px;
   }
 
   .game-container {
@@ -988,9 +1050,43 @@ input[type="range"]::-webkit-slider-thumb {
     width: 100%;
   }
 
+  .side-panel .stat-box {
+    flex: 1 1 auto;
+    min-width: 80px;
+  }
+
+  .side-panel .slider-group {
+    width: 100%;
+  }
+
   .versus-container {
     grid-template-columns: 1fr;
-    gap: 20px;
+    gap: 16px;
+  }
+
+  .versus-stats {
+    gap: 6px;
+  }
+
+  .versus-stats .stat-box {
+    padding: 6px 8px;
+  }
+
+  .versus-stats .stat-box .value {
+    font-size: 1.1rem;
+  }
+
+  .versus-stats .stat-box .label {
+    font-size: 0.6rem;
+  }
+
+  .versus-result-card {
+    padding: 24px 20px;
+    margin: 0 16px;
+  }
+
+  .versus-result-card h2 {
+    font-size: 1.4rem;
   }
 
   .learn-layout {
@@ -1015,12 +1111,101 @@ input[type="range"]::-webkit-slider-thumb {
     border-left-color: transparent;
   }
 
+  .demo-board {
+    grid-template-columns: repeat(4, 1fr);
+    max-width: 240px;
+  }
+
+  .demo-board .demo-cell {
+    width: auto;
+    height: auto;
+    aspect-ratio: 1;
+  }
+
+  .rl-node {
+    padding: 8px 12px;
+    font-size: 0.75rem;
+  }
+
+  .rl-loop {
+    gap: 8px;
+  }
+
+  .arch-flow {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 12px;
+  }
+
+  .arch-arrow {
+    transform: rotate(90deg);
+    text-align: center;
+  }
+
+  .arch-block {
+    font-size: 0.7rem;
+    padding: 8px 10px;
+  }
+
+  .accordion-header {
+    padding: 10px 12px;
+    font-size: 0.8rem;
+  }
+
+  .accordion-item.open .accordion-body {
+    padding: 12px;
+  }
+
+  .diagram-card {
+    padding: 14px;
+  }
+
   .touch-controls {
     display: flex;
+  }
+
+  .touch-btn {
+    width: 56px;
+    height: 56px;
+    touch-action: manipulation;
+  }
+
+  .keyboard-hints {
+    display: none;
   }
 
   .encoding-demo {
     flex-direction: column;
     align-items: center;
+  }
+}
+
+/* ── Small phone breakpoint ──────────────────────────────── */
+@media (max-width: 380px) {
+  .site-header h1 {
+    font-size: 1.4rem;
+    letter-spacing: 1px;
+  }
+
+  .stat-box .value {
+    font-size: 1.2rem;
+  }
+
+  .stat-box .label {
+    font-size: 0.6rem;
+  }
+
+  .stat-box {
+    padding: 8px 10px;
+  }
+
+  .game-over-overlay {
+    font-size: 1.4rem;
+    letter-spacing: 2px;
+  }
+
+  .nav-tab {
+    padding: 6px 8px;
+    font-size: 0.7rem;
   }
 }

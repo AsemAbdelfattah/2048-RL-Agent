@@ -36,7 +36,7 @@ class BoardRenderer {
     this.tileLayer.className = 'tile-layer';
     this.container.appendChild(this.tileLayer);
 
-    this._fitToParent();
+    requestAnimationFrame(() => this._fitToParent());
   }
 
   _fitToParent() {
@@ -51,7 +51,7 @@ class BoardRenderer {
       el = el.parentElement;
     }
     if (avail > 0) {
-      const scale = avail / this.boardPx;
+      const scale = Math.max(avail / this.boardPx, 0.5);
       this.container.style.transform = `scale(${scale})`;
       this.container.style.transformOrigin = 'top center';
       this.container.parentElement.style.height = (this.boardPx * scale) + 'px';

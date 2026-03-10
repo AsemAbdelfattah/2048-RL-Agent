@@ -1,6 +1,6 @@
-modules = ["python-3.11"]
+modules = ["nodejs-20", "python-3.11"]
 
-run = "pip install flask numpy torch --quiet 2>/dev/null; cd 2048-dqn-online/web && python3 app.py"
+run = "npm install --prefix /home/runner/workspace --silent 2>/dev/null; pip install flask numpy torch --quiet 2>/dev/null; cd 2048-dqn-online/web && python3 app.py"
 
 entrypoint = "2048-dqn-online/web/app.py"
 
@@ -14,7 +14,7 @@ externalPort = 80
 [nix]
 channel = "stable-24_05"
 [nix.pkgs]
-packages = ["python311", "python311Packages.pip"]
+packages = ["python311", "python311Packages.pip", "nodejs_20"]
 
 [agent]
 expertMode = true

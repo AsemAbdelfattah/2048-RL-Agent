@@ -29,10 +29,10 @@
 <!-- ════════════════════════════════════════════════════════════ -->
 <section id="demo-mode" class="mode-section active">
 
-  <div class="sub-tabs">
+  <!-- <div class="sub-tabs">
     <button class="sub-tab active" onclick="setDemoSubMode('live')">Live AI</button>
     <button class="sub-tab" onclick="setDemoSubMode('replay')">Saved Replays</button>
-  </div>
+  </div> -->
 
   <!-- Live AI sub-mode -->
   <div id="demo-live" class="demo-sub">
@@ -47,7 +47,7 @@
         </div>
         <div class="stat-row">
           <div class="stat-box">
-            <div class="label">Max Tile</div>
+            <div class="label">Max</div>
             <div class="value" id="demo-max-tile">0</div>
           </div>
           <div class="stat-box">
@@ -59,26 +59,23 @@
           <div class="label">Action</div>
           <div class="value action-val" id="demo-action">-</div>
         </div>
-      </div>
-    </div>
-
-    <div class="controls">
-      <div class="btn-row">
-        <button class="btn" onclick="toggleDemoPlay()" id="btn-demo-play">&#9654; Play</button>
-        <button class="btn secondary" onclick="newDemoGame()">&#8635; New Game</button>
-      </div>
-      <div class="slider-group">
-        <label>
-          <span>Speed</span>
-          <span id="demo-speed-label">300ms</span>
-        </label>
-        <input type="range" id="demo-speed-slider" min="50" max="1500" value="300" step="50"
-               oninput="demoSpeed = +this.value; document.getElementById('demo-speed-label').textContent = this.value + 'ms'">
+        <div class="btn-row">
+          <button class="btn" onclick="toggleDemoPlay()" id="btn-demo-play">&#9654; Play</button>
+          <button class="btn secondary" onclick="newDemoGame()">&#8635; New Game</button>
+        </div>
+        <div class="slider-group">
+          <label>
+            <span>Speed</span>
+            <span id="demo-speed-label">300ms</span>
+          </label>
+          <input type="range" id="demo-speed-slider" min="50" max="1500" value="300" step="50"
+                 oninput="demoSpeed = +this.value; document.getElementById('demo-speed-label').textContent = this.value + 'ms'">
+        </div>
       </div>
     </div>
   </div>
 
-  <!-- Replay sub-mode -->
+  <!-- Replay sub-mode (commented out - not needed for now)
   <div id="demo-replay" class="demo-sub" style="display:none;">
     <div class="episode-selector">
       <select id="episode-select" onchange="loadReplay()">
@@ -97,7 +94,7 @@
         </div>
         <div class="stat-row">
           <div class="stat-box">
-            <div class="label">Max Tile</div>
+            <div class="label">Max</div>
             <div class="value" id="replay-max-tile">0</div>
           </div>
           <div class="stat-box">
@@ -144,6 +141,7 @@
       </div>
     </div>
   </div>
+  -->
 </section>
 
 <!-- ════════════════════════════════════════════════════════════ -->

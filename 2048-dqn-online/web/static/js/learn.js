@@ -12,10 +12,20 @@ const SAMPLE_BOARD = [
   [4,  128,  512, 1024],
 ];
 
+let _chartResizeTimer = null;
+
 function initLearn() {
   renderEncodingDemo();
   fetchTrainingHistory();
   initScrollSpy();
+
+  // Debounced chart redraw on resize/orientation change
+  window.addEventListener('resize', () => {
+    clearTimeout(_chartResizeTimer);
+    _chartResizeTimer = setTimeout(() => {
+      drawVersionChart();
+    }, 250);
+  });
 }
 
 

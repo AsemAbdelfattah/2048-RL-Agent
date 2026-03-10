@@ -47,23 +47,23 @@ def index():
     return render_template("index.html")
 
 
-@app.route("/api/replays")
-def list_replays():
-    if os.path.isdir(REPLAY_DIR):
-        files = sorted(
-            [f for f in os.listdir(REPLAY_DIR) if f.endswith(".json")],
-            key=lambda f: int("".join(filter(str.isdigit, f)) or "0"),
-        )
-    else:
-        files = []
-    return jsonify(files)
-
-
-@app.route("/api/replays/<filename>")
-def get_replay(filename):
-    if not filename.endswith(".json"):
-        return jsonify({"error": "Invalid file"}), 400
-    return send_from_directory(REPLAY_DIR, filename)
+# @app.route("/api/replays")
+# def list_replays():
+#     if os.path.isdir(REPLAY_DIR):
+#         files = sorted(
+#             [f for f in os.listdir(REPLAY_DIR) if f.endswith(".json")],
+#             key=lambda f: int("".join(filter(str.isdigit, f)) or "0"),
+#         )
+#     else:
+#         files = []
+#     return jsonify(files)
+#
+#
+# @app.route("/api/replays/<filename>")
+# def get_replay(filename):
+#     if not filename.endswith(".json"):
+#         return jsonify({"error": "Invalid file"}), 400
+#     return send_from_directory(REPLAY_DIR, filename)
 
 
 @app.route("/api/move", methods=["POST"])
