@@ -6,7 +6,7 @@ let demoRenderer, replayRenderer;
 let demoBoard, demoScore, demoMoves, demoPlaying, demoTimer;
 let demoSpeed = 300;
 let demoSubMode = 'live';
-let demoPrefetchedMove = null;  // prefetched next move data
+let demoPrefetchPromise = null; // in-flight prefetch promise
 
 // Replay state
 let replayData = null;
@@ -61,7 +61,8 @@ function setDemoSubMode(mode) {
 
 function newDemoGame() {
   stopDemoPlay();
-  demoPrefetchedMove = null;
+
+  demoPrefetchPromise = null;
   demoBoard = emptyBoard();
   spawnTile(demoBoard);
   spawnTile(demoBoard);
@@ -131,7 +132,8 @@ function startDemoPlay() {
 
 function stopDemoPlay() {
   demoPlaying = false;
-  demoPrefetchedMove = null;
+
+  demoPrefetchPromise = null;
   document.getElementById('btn-demo-play').textContent = 'Play';
   if (demoTimer) { clearTimeout(demoTimer); demoTimer = null; }
 }
@@ -146,13 +148,22 @@ function fetchMove(board) {
 
 let _lastQuantileRender = 0;
 
+function _delay(ms) {
+  return new Promise(resolve => { demoTimer = setTimeout(resolve, ms); });
+}
+
 async function demoTick() {
   if (!demoPlaying) return;
 
   try {
-    // Use prefetched data if available, otherwise fetch
-    const data = demoPrefetchedMove || await fetchMove(demoBoard);
-    demoPrefetchedMove = null;
+    // First tick has no prefetch — start a fresh fetch
+    if (!demoPrefetchPromise) {
+      demoPrefetchPromise = fetchMove(demoBoard);
+    }
+
+    // Wait for BOTH the speed delay and the fetch to complete in parallel
+    const [data] = await Promise.all([demoPrefetchPromise, _delay(demoSpeed)]);
+    demoPrefetchPromise = null;
 
     if (!demoPlaying) return;
 
@@ -196,13 +207,11 @@ async function demoTick() {
       return;
     }
 
-    // Prefetch next move while animation plays and speed timer runs
-    const prefetchPromise = fetchMove(demoBoard);
-    prefetchPromise.then(d => {
-      if (demoPlaying) demoPrefetchedMove = d;
-    }).catch(() => {});
+    // Start fetching next move immediately — runs in parallel with the
+    // speed delay on the next iteration of demoTick
+    demoPrefetchPromise = fetchMove(demoBoard);
 
-    demoTimer = setTimeout(demoTick, demoSpeed);
+    demoTick();
   } catch (e) {
     console.error('Demo AI error:', e);
     stopDemoPlay();
