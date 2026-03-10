@@ -6,6 +6,7 @@ let demoRenderer, replayRenderer;
 let demoBoard, demoScore, demoMoves, demoPlaying, demoTimer;
 let demoSpeed = 300;
 let demoSubMode = 'live';
+let demoPrefetchedMove = null;  // prefetched next move data
 
 // Replay state
 let replayData = null;
@@ -60,6 +61,7 @@ function setDemoSubMode(mode) {
 
 function newDemoGame() {
   stopDemoPlay();
+  demoPrefetchedMove = null;
   demoBoard = emptyBoard();
   spawnTile(demoBoard);
   spawnTile(demoBoard);
@@ -70,6 +72,7 @@ function newDemoGame() {
   updateDemoStats();
   // Reset quantile card state so they rebuild for the new game
   _qInitialized = false;
+  _qCanvasDims = null;
   fetchInitialQuantiles();
 }
 
@@ -87,11 +90,26 @@ async function fetchInitialQuantiles() {
   }
 }
 
+// Cache DOM refs for stats to avoid getElementById on every tick
+let _demoStatEls = null;
+function _getDemoStatEls() {
+  if (!_demoStatEls) {
+    _demoStatEls = {
+      score: document.getElementById('demo-score'),
+      maxTile: document.getElementById('demo-max-tile'),
+      moves: document.getElementById('demo-moves'),
+      action: document.getElementById('demo-action'),
+    };
+  }
+  return _demoStatEls;
+}
+
 function updateDemoStats(actionName) {
-  document.getElementById('demo-score').textContent = formatNumber(demoScore);
-  document.getElementById('demo-max-tile').textContent = maxTile(demoBoard);
-  document.getElementById('demo-moves').textContent = demoMoves;
-  document.getElementById('demo-action').textContent = actionName || '-';
+  const els = _getDemoStatEls();
+  els.score.textContent = formatNumber(demoScore);
+  els.maxTile.textContent = maxTile(demoBoard);
+  els.moves.textContent = demoMoves;
+  els.action.textContent = actionName || '-';
 }
 
 function toggleDemoPlay() {
@@ -113,28 +131,42 @@ function startDemoPlay() {
 
 function stopDemoPlay() {
   demoPlaying = false;
+  demoPrefetchedMove = null;
   document.getElementById('btn-demo-play').textContent = 'Play';
   if (demoTimer) { clearTimeout(demoTimer); demoTimer = null; }
 }
+
+function fetchMove(board) {
+  return apiFetch('/api/move', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ board }),
+  }).then(r => r.json());
+}
+
+let _lastQuantileRender = 0;
 
 async function demoTick() {
   if (!demoPlaying) return;
 
   try {
-    const resp = await apiFetch('/api/move', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ board: demoBoard }),
-    });
-    const data = await resp.json();
+    // Use prefetched data if available, otherwise fetch
+    const data = demoPrefetchedMove || await fetchMove(demoBoard);
+    demoPrefetchedMove = null;
 
     if (!demoPlaying) return;
 
-    // Always update quantile visualization if data is present
-    if (data.quantiles) renderQuantiles(data);
+    // Throttle quantile rendering at high speeds (skip if <100ms since last render)
+    const now = performance.now();
+    if (data.quantiles && now - _lastQuantileRender >= 100) {
+      renderQuantiles(data);
+      _lastQuantileRender = now;
+    }
 
     if (data.action === -1) {
       stopDemoPlay();
+      // Always render final quantiles
+      if (data.quantiles) renderQuantiles(data);
       updateDemoStats('Game Over');
       if (typeof announce === 'function') announce(`AI game over. Score: ${formatNumber(demoScore)}, Max tile: ${maxTile(demoBoard)}.`);
       return;
@@ -153,7 +185,9 @@ async function demoTick() {
     demoScore += score;
     demoMoves++;
 
-    demoRenderer.animateMove(oldBoard, data.action, demoBoard, spawnPos);
+    // Scale animation duration with speed — faster speed = shorter animations
+    const animDur = Math.max(40, Math.min(150, demoSpeed * 0.6));
+    demoRenderer.animateMove(oldBoard, data.action, demoBoard, spawnPos, animDur);
     updateDemoStats(ACTION_ARROWS[data.action]);
 
     if (getLegalActions(demoBoard).length === 0) {
@@ -161,6 +195,12 @@ async function demoTick() {
       updateDemoStats('Game Over');
       return;
     }
+
+    // Prefetch next move while animation plays and speed timer runs
+    const prefetchPromise = fetchMove(demoBoard);
+    prefetchPromise.then(d => {
+      if (demoPlaying) demoPrefetchedMove = d;
+    }).catch(() => {});
 
     demoTimer = setTimeout(demoTick, demoSpeed);
   } catch (e) {
@@ -320,6 +360,15 @@ function _ensureQuantileCards(container) {
 
     const header = document.createElement('div');
     header.className = 'quantile-card-header';
+
+    const actionSpan = document.createElement('span');
+    actionSpan.className = 'quantile-action';
+    header.appendChild(actionSpan);
+
+    const meanSpan = document.createElement('span');
+    meanSpan.className = 'quantile-mean';
+    header.appendChild(meanSpan);
+
     card.appendChild(header);
 
     const canvas = document.createElement('canvas');
@@ -328,7 +377,7 @@ function _ensureQuantileCards(container) {
     card.appendChild(canvas);
 
     container.appendChild(card);
-    _qCardCache[a] = { card, header, canvas };
+    _qCardCache[a] = { card, header, canvas, actionSpan, meanSpan };
   }
   _qInitialized = true;
   return true; // DOM was just built
@@ -379,14 +428,18 @@ function renderQuantiles(data) {
       if (isLegal) {
         cached.card.className = 'quantile-card' + (isChosen ? ' chosen' : '');
         cached.card.style.opacity = '';
-        cached.header.innerHTML = `<span class="quantile-action" style="color:${color}">${Q_ACTION_LABELS[a]}${isChosen ? ' \u2713' : ''}</span><span class="quantile-mean">V\u0305 = ${mean.toFixed(1)}</span>`;
+        cached.actionSpan.style.color = color;
+        cached.actionSpan.textContent = Q_ACTION_LABELS[a] + (isChosen ? ' \u2713' : '');
+        cached.meanSpan.textContent = 'V\u0305 = ' + mean.toFixed(1);
         cached.canvas.setAttribute('aria-label', `${Q_ACTION_LABELS[a]} quantile distribution, mean value ${mean.toFixed(1)}${isChosen ? ', chosen action' : ''}`);
         cached.canvas.style.display = '';
         drawQuantileDistribution(cached.canvas, q, globalMin, globalMax, color, isChosen);
       } else {
         cached.card.className = 'quantile-card disabled';
         cached.card.style.opacity = '0.35';
-        cached.header.innerHTML = `<span class="quantile-action" style="color:${color}">${Q_ACTION_LABELS[a]}</span><span class="quantile-mean">N/A</span>`;
+        cached.actionSpan.style.color = color;
+        cached.actionSpan.textContent = Q_ACTION_LABELS[a];
+        cached.meanSpan.textContent = 'N/A';
         cached.canvas.setAttribute('aria-label', `${Q_ACTION_LABELS[a]} \u2014 illegal move`);
         // Clear canvas for illegal action
         const ctx = cached.canvas.getContext('2d');
@@ -402,15 +455,29 @@ function renderQuantiles(data) {
   }
 }
 
+// Cache canvas dimensions to avoid costly getBoundingClientRect on every tick
+let _qCanvasDims = null;
+let _qCanvasDimsTime = 0;
+
+function _getCanvasDims(canvas) {
+  const now = performance.now();
+  // Refresh cached dimensions at most once per second or on first call
+  if (!_qCanvasDims || now - _qCanvasDimsTime > 1000) {
+    canvas.style.width = '';
+    canvas.style.height = '';
+    const rect = canvas.getBoundingClientRect();
+    _qCanvasDims = { w: Math.round(rect.width) || 280, h: Math.round(rect.height) || 48 };
+    _qCanvasDimsTime = now;
+  }
+  return _qCanvasDims;
+}
+
 function drawQuantileDistribution(canvas, quantiles, globalMin, globalMax, color, isChosen) {
   const ctx = canvas.getContext('2d');
   const dpr = window.devicePixelRatio || 1;
-  // Clear inline dimensions so CSS width:100% / height:clamp() takes effect
-  canvas.style.width = '';
-  canvas.style.height = '';
-  const rect = canvas.getBoundingClientRect();
-  const W = Math.round(rect.width) || 280;
-  const H = Math.round(rect.height) || 48;
+  const dims = _getCanvasDims(canvas);
+  const W = dims.w;
+  const H = dims.h;
   canvas.width = W * dpr;
   canvas.height = H * dpr;
   canvas.style.width = W + 'px';
