@@ -1,16 +1,16 @@
 // ═══════════════════════════════════════════════════════════════
 // CHALLENGE AI MODE — Split-screen human vs AI
-// Human board: fully client-side (instant response)
-// AI board: async server updates (non-blocking)
+// Both boards: fully client-side game logic
+// AI action: stateless server call (no session needed)
 // ═══════════════════════════════════════════════════════════════
 
 let vsHumanRenderer, vsAiRenderer;
-let vsSessionId = null;
 let vsHumanBoard, vsAiBoard;
 let vsHumanScore = 0, vsAiScore = 0;
 let vsMoveCount = 0;
 let vsGameOver = false;
 let vsHumanMilestones, vsAiMilestones;
+let vsReady = false;
 
 // Animation lock — only blocks for the slide animation duration
 let vsAnimLock = false;
@@ -46,7 +46,7 @@ function initVersus() {
   newVersusGame();
 }
 
-async function newVersusGame() {
+function newVersusGame() {
   vsGameOver = false;
   vsAnimLock = false;
   vsHumanDone = false;
@@ -64,20 +64,16 @@ async function newVersusGame() {
   document.getElementById('versus-ai-gameover').classList.remove('visible');
   closeVersusResult();
 
-  try {
-    const resp = await apiFetch('/api/game/new', { method: 'POST' });
-    const data = await resp.json();
+  // Initialize both boards client-side with identical tiles
+  vsHumanBoard = emptyBoard();
+  spawnTile(vsHumanBoard);
+  spawnTile(vsHumanBoard);
+  vsAiBoard = copyBoard(vsHumanBoard);
 
-    vsSessionId = data.session_id;
-    vsHumanBoard = data.board;
-    vsAiBoard = data.board.map(r => [...r]);
-
-    vsHumanRenderer.setBoard(vsHumanBoard);
-    vsAiRenderer.setBoard(vsAiBoard);
-    updateVsStats();
-  } catch (e) {
-    console.error('Failed to create game:', e);
-  }
+  vsHumanRenderer.setBoard(vsHumanBoard);
+  vsAiRenderer.setBoard(vsAiBoard);
+  vsReady = true;
+  updateVsStats();
 }
 
 function updateVsStats() {
@@ -94,7 +90,7 @@ function updateVsStats() {
 
 function versusHumanMove(action) {
   if (vsAnimLock || vsGameOver) return;
-  if (!vsSessionId) return;
+  if (!vsReady) return;
 
   const legal = getLegalActions(vsHumanBoard);
   if (!legal.includes(action)) return;
@@ -131,19 +127,19 @@ function versusHumanMove(action) {
   enqueueAiMove();
 }
 
-// ── Async AI pipeline (non-blocking) ────────────────────────
+// ── Async AI pipeline (non-blocking, stateless) ─────────────
 
 function fetchAiMove() {
-  return apiFetch('/api/game/ai-move', {
+  // Stateless: send current AI board, get back the action
+  return apiFetch('/api/move', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ session_id: vsSessionId }),
+    body: JSON.stringify({ board: vsAiBoard }),
   }).then(r => r.json());
 }
 
 function enqueueAiMove() {
   vsAiQueue++;
-  if (!vsSessionId) return; // session not ready yet
   // Start prefetching immediately so it runs in parallel with human's animation
   if (!vsAiPrefetch && !vsAiFetching) {
     vsAiPrefetch = fetchAiMove();
@@ -158,8 +154,6 @@ async function drainAiQueue() {
   while (vsAiQueue > 0 && !vsAiDone) {
     vsAiQueue--;
 
-    if (!vsSessionId) { vsAiFetching = false; return; }
-
     try {
       // Use prefetch if available, otherwise fetch fresh
       const dataPromise = vsAiPrefetch || fetchAiMove();
@@ -167,19 +161,26 @@ async function drainAiQueue() {
 
       const data = await dataPromise;
 
-      // Animate AI board
-      if (data.ai_action >= 0) {
+      if (data.action >= 0) {
+        // Apply AI move client-side
         const oldAi = copyBoard(vsAiBoard);
-        vsAiBoard = data.ai_board;
-        vsAiScore = data.ai_score;
+        const { board: newBoard, score } = moveBoard(vsAiBoard, data.action);
+        vsAiBoard = newBoard;
+        vsAiScore += score;
+
+        // Spawn tile client-side
+        const spawnPos = spawnTile(vsAiBoard);
 
         // Scale animation: shorter when queue is backed up
         const animDur = vsAiQueue > 0 ? Math.max(40, Math.round(ANIM_MS * 0.4)) : ANIM_MS;
-        vsAiRenderer.animateMove(
-          oldAi, data.ai_action, vsAiBoard,
-          data.ai_spawn ? [data.ai_spawn[0], data.ai_spawn[1]] : null,
-          animDur
-        );
+        vsAiRenderer.animateMove(oldAi, data.action, vsAiBoard, spawnPos, animDur);
+
+        // Check AI game over after move + spawn
+        if (getLegalActions(vsAiBoard).length === 0) {
+          vsAiDone = true;
+          document.getElementById('versus-ai-gameover').classList.add('visible');
+          checkVersusEnd();
+        }
 
         // If more moves queued, prefetch next while animation plays,
         // then wait for animation to finish before applying
@@ -187,16 +188,15 @@ async function drainAiQueue() {
           vsAiPrefetch = fetchAiMove();
           await new Promise(resolve => setTimeout(resolve, animDur + 10));
         }
-      }
-
-      updateVsStats();
-      checkMilestones();
-
-      if (data.ai_game_over) {
+      } else {
+        // No legal actions — AI game over
         vsAiDone = true;
         document.getElementById('versus-ai-gameover').classList.add('visible');
         checkVersusEnd();
       }
+
+      updateVsStats();
+      checkMilestones();
     } catch (e) {
       console.error('AI move error:', e);
     }
