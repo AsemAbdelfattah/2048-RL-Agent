@@ -1,0 +1,9 @@
+run = "cd web && python app.py"
+language = "python3"
+
+[deployment]
+run = ["sh", "-c", "cd web && python app.py"]
+
+[[ports]]
+localPort = 5000
+externalPort = 80
