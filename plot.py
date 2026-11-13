@@ -1,20 +1,22 @@
 """
 Plot training curves from saved stats.
 
-Run:  python plot.py                       # uses default training_stats.json
-      python plot.py my_stats.json         # custom stats file
+Run:  python plot.py runs/v11/training_stats.json
+      python plot.py runs/v11/training_stats.json --no-show
 
-Generates a 2×2 figure with:
-    1. Episode score (with rolling average)
+Generates a 2×2 figure:
+    1. Episode score during training (with rolling average)
     2. Max tile reached per episode
     3. Training loss
-    4. Epsilon schedule
+    4. Noise-free evaluation score and 2048 rate per checkpoint
+       (falls back to the ε schedule for stats files without evaluations)
 
-Saves to training_curves.png and also displays the plot.
+Saves training_curves.png next to the stats file.
 """
 
+import argparse
 import json
-import sys
+import os
 
 import numpy as np
 import matplotlib.pyplot as plt
@@ -30,14 +32,16 @@ def rolling_mean(data: list, window: int) -> np.ndarray:
     return np.convolve(arr, kernel, mode="valid")
 
 
-def plot(stats_path: str = "training_stats.json", output_path: str = "training_curves.png"):
+def plot(stats_path: str, output_path: str | None = None, show: bool = True):
+    output_path = output_path or os.path.join(os.path.dirname(stats_path) or ".", "training_curves.png")
     with open(stats_path) as f:
         stats = json.load(f)
 
     scores = stats["scores"]
     max_tiles = stats["max_tiles"]
     losses = stats["losses"]
-    epsilons = stats["epsilons"]
+    epsilons = stats.get("epsilons", [])
+    evals = stats.get("evals", [])
     elapsed = stats.get("elapsed_seconds", 0)
 
     fig, axes = plt.subplots(2, 2, figsize=(14, 10))
@@ -99,26 +103,46 @@ def plot(stats_path: str = "training_stats.json", output_path: str = "training_c
                 label="Rolling avg (500 steps)",
             )
             ax.legend()
-    ax.set_xlabel("Training Step")
-    ax.set_ylabel("Huber Loss")
+    ax.set_xlabel("Train step (×100)")
+    ax.set_ylabel("Loss")
     ax.set_title("Training Loss")
     ax.grid(True, alpha=0.3)
 
-    # ── 4. Epsilon Schedule ──────────────────────────────────────
+    # ── 4. Noise-free evaluation ─────────────────────────────────
     ax = axes[1, 1]
-    ax.plot(epsilons, color="seagreen", linewidth=2)
+    if evals:
+        eps = [e["episode"] for e in evals]
+        means = np.array([e["mean_score"] for e in evals])
+        sems = np.array([e["sem"] for e in evals])
+        ax.errorbar(eps, means, yerr=sems, color="seagreen", marker="o", capsize=3, label="Mean score ± SEM")
+        ax.set_ylabel("Score (no exploration)")
+        ax2 = ax.twinx()
+        ax2.plot(eps, [e["rates"]["2048"] * 100 for e in evals], color="goldenrod",
+                 marker="s", linestyle="--", label="Reached 2048 (%)")
+        ax2.set_ylabel("Reached 2048 (%)")
+        ax2.set_ylim(0, 100)
+        ax.legend(loc="upper left")
+        ax2.legend(loc="lower right")
+        ax.set_title(f"Evaluation ({evals[0]['games']} seeded games per checkpoint)")
+    else:
+        ax.plot(epsilons, color="seagreen", linewidth=2)
+        ax.set_ylabel("ε (exploration rate)")
+        ax.set_title("Epsilon Decay")
+        ax.set_ylim(-0.05, 1.05)
     ax.set_xlabel("Episode")
-    ax.set_ylabel("ε (exploration rate)")
-    ax.set_title("Epsilon Decay")
-    ax.set_ylim(-0.05, 1.05)
     ax.grid(True, alpha=0.3)
 
     plt.tight_layout()
     plt.savefig(output_path, dpi=150, bbox_inches="tight")
     print(f"Saved plot to {output_path}")
-    plt.show()
+    if show:
+        plt.show()
 
 
 if __name__ == "__main__":
-    path = sys.argv[1] if len(sys.argv) > 1 else "training_stats.json"
-    plot(stats_path=path)
+    parser = argparse.ArgumentParser(description="Plot training curves")
+    parser.add_argument("stats", help="path to a run's training_stats.json")
+    parser.add_argument("--out", help="image path (default: next to the stats file)")
+    parser.add_argument("--no-show", action="store_true", help="save without opening a window")
+    args = parser.parse_args()
+    plot(args.stats, args.out, show=not args.no_show)

@@ -11,7 +11,7 @@
 <!-- ═══ HEADER ═══ -->
 <header class="site-header">
   <h1>2048 DQN</h1>
-  <p class="subtitle">A deep reinforcement learning agent that taught itself to play 2048</p>
+  <p class="subtitle">A deep reinforcement learning agent that learned 2048 by playing it</p>
 </header>
 
 <!-- ═══ NAV TABS ═══ -->
@@ -27,8 +27,8 @@
 <section id="demo-mode" class="mode-section active">
 
   <div class="sub-tabs">
-    <button class="sub-tab active" onclick="setDemoSubMode('live')">Live AI</button>
-    <button class="sub-tab" onclick="setDemoSubMode('replay')">Saved Replays</button>
+    <button class="sub-tab active" onclick="setDemoSubMode('live', this)">Live AI</button>
+    <button class="sub-tab" onclick="setDemoSubMode('replay', this)">Saved Replays</button>
   </div>
 
   <!-- Live AI sub-mode -->
@@ -174,7 +174,7 @@
   </div>
 
   <div class="controls">
-    <div id="vs-status" class="status-bar human">Press New Game to start, then use arrow keys</div>
+    <div id="vs-status" class="status-bar human">Press New Game to start, then use the arrow keys or swipe</div>
     <div class="btn-row">
       <button class="btn accent" onclick="newVersusGame()" id="btn-vs-new">New Game</button>
     </div>
@@ -183,12 +183,12 @@
       <div class="value" id="vs-moves">0</div>
     </div>
     <div class="touch-controls" id="touch-controls">
-      <button class="touch-btn" onclick="versusHumanMove(3)">&larr;</button>
+      <button class="touch-btn" aria-label="Move left" onclick="versusHumanMove(3)">&larr;</button>
       <div style="display:flex;flex-direction:column;gap:8px;">
-        <button class="touch-btn" onclick="versusHumanMove(0)">&uarr;</button>
-        <button class="touch-btn" onclick="versusHumanMove(2)">&darr;</button>
+        <button class="touch-btn" aria-label="Move up" onclick="versusHumanMove(0)">&uarr;</button>
+        <button class="touch-btn" aria-label="Move down" onclick="versusHumanMove(2)">&darr;</button>
       </div>
-      <button class="touch-btn" onclick="versusHumanMove(1)">&rarr;</button>
+      <button class="touch-btn" aria-label="Move right" onclick="versusHumanMove(1)">&rarr;</button>
     </div>
     <div class="keyboard-hints">
       <kbd>&uarr;</kbd><kbd>&darr;</kbd><kbd>&larr;</kbd><kbd>&rarr;</kbd> move tiles &nbsp;
@@ -227,7 +227,8 @@
       <!-- Section 1: What is RL? -->
       <div id="learn-rl" class="learn-section">
         <h2>What is Reinforcement Learning?</h2>
-        <p>Reinforcement learning is how this AI learned to play 2048 &mdash; entirely from scratch, with no human strategy programmed in. It works like learning to ride a bike: <strong>try something, see what happens, adjust.</strong></p>
+        <p>Reinforcement learning is how this AI learned to play 2048: nobody showed it good moves &mdash; it played tens of thousands of games and adjusted after each one. It works like learning to ride a bike: <strong>try something, see what happens, adjust.</strong></p>
+        <p>It did get some human help. It starts out preferring the classic &ldquo;biggest tile in the top-right corner&rdquo; layout, and two hand-written rules steer every move (see <em>Reward Shaping &amp; Strategy</em> below).</p>
         <p>The agent interacts with the game in a loop: it observes the board (<strong>state</strong>), chooses a direction to swipe (<strong>action</strong>), receives points for merging tiles (<strong>reward</strong>), and sees the new board. Over thousands of games, it learns which moves lead to higher scores.</p>
 
         <div class="rl-loop">
@@ -280,7 +281,8 @@
           <div class="arch-block output">Output<br><span class="arch-dim">51 quantiles</span></div>
         </div>
 
-        <p>The output is <strong>51 numbers</strong>, not one &mdash; representing the full distribution of possible future scores (more on this below). The action with the highest average value wins.</p>
+        <p>The output is <strong>51 numbers</strong>, not one &mdash; representing the full distribution of possible future scores (more on this below). The move whose resulting board has the highest average value wins.</p>
+        <p>On this site the AI also looks <strong>one move ahead</strong>: for each move it considers every tile that could appear next and assumes its own best reply. With the same network, that lifts its average score from about <strong>18,600 to 30,800</strong> and its chance of reaching 2048 from <strong>37% to 70%</strong>.</p>
       </div>
 
       <!-- Section 4: Key Innovations -->
@@ -331,7 +333,8 @@ Afterstate:   Board + Action  &rarr;  Slide/Merge  &rarr;  Afterstate  &rarr;  V
             <button class="accordion-header" onclick="toggleAccordion(this)">Reward Shaping &amp; Strategy</button>
             <div class="accordion-body">
               <p>The agent receives bonus rewards for following the <strong>"snake" strategy</strong> that expert human players use: keep the largest tile in the top-right corner, with the top row sorted in ascending order.</p>
-              <p>This is implemented as a <strong>potential-based shaping function</strong> &Phi;(s) that doesn't change the optimal policy but dramatically accelerates discovery of good strategies. DOWN moves are blocked unless they're the only option.</p>
+              <p>This is implemented as a <strong>potential-based shaping function</strong> &Phi;(s) that doesn't change the optimal policy but dramatically accelerates discovery of good strategies.</p>
+              <p>Two hand-written rules are also applied to every move: <strong>DOWN is only used when nothing else is legal</strong>, and <strong>UP and RIGHT get a small bonus</strong>. They matter a lot &mdash; the same network without them averages about 8,500 points instead of 18,600.</p>
             </div>
           </div>
         </div>
@@ -340,7 +343,8 @@ Afterstate:   Board + Action  &rarr;  Slide/Merge  &rarr;  Afterstate  &rarr;  V
       <!-- Section 5: Training Journey -->
       <div id="learn-journey" class="learn-section">
         <h2>The Training Journey</h2>
-        <p>This agent was built iteratively through 10 versions, each addressing weaknesses discovered during training. Click a bar to see what changed.</p>
+        <p>This agent was built iteratively through 10 versions, each addressing weaknesses discovered during training. Bars show the average score during training, with exploration noise on. Click a bar to see what changed.</p>
+        <p><strong>Measured without exploration</strong> (500 seeded games), the final network averages <strong>18,646</strong> points and reaches 2048 in <strong>37%</strong> of games; with the one-move lookahead used on this site (120 games), <strong>30,847</strong> points and <strong>70%</strong>.</p>
 
         <div class="version-chart">
           <canvas id="version-canvas" height="280"></canvas>

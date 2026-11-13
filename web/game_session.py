@@ -1,155 +1,139 @@
 """
-Game session manager for split-screen human vs AI mode.
+Sessions for split-screen human-vs-AI games.
 
-Maintains synchronized game state: both players get the same tile values
-from a shared RNG. When either game ends, both stop.
+Both boards start identical and every turn spawns the same tile value
+(2 or 4) on each board, from one shared RNG. Positions differ because the
+boards differ. The game ends for both players when either one is stuck.
+
+Sessions expire after SESSION_TTL seconds without a move, and at most
+MAX_SESSIONS are kept (least recently used are dropped first).
 """
 
+import threading
 import time
 import uuid
+from collections import OrderedDict
 
 import numpy as np
 
-ACTION_NAMES = ["Up", "Right", "Down", "Left"]
+from game import ACTION_NAMES, Game2048
+
+
+def legal_actions(board: np.ndarray) -> list[int]:
+    """Moves that change the board."""
+    return [a for a in range(4) if not np.array_equal(Game2048._move(board, a)[0], board)]
 
 
 class GameSession:
     def __init__(self, agent):
         self.id = str(uuid.uuid4())
         self.agent = agent
-        self.created_at = time.time()
+        self.last_active = time.time()
         self.move_count = 0
         self.rng = np.random.RandomState()
+        self.lock = threading.Lock()
 
-        # Initialize both boards identically
         self.human_board = np.zeros((4, 4), dtype=np.int64)
-        self.ai_board = np.zeros((4, 4), dtype=np.int64)
         self.human_score = 0
         self.ai_score = 0
         self.human_game_over = False
         self.ai_game_over = False
-
-        # Spawn two initial tiles on both boards (same positions and values)
         for _ in range(2):
-            pos, val = self._next_spawn(self.human_board)
-            self.human_board[pos[0], pos[1]] = val
-            self.ai_board[pos[0], pos[1]] = val
+            self._spawn(self.human_board, self._tile_value())
+        self.ai_board = self.human_board.copy()
 
-    def _next_spawn(self, board):
-        """Generate next tile spawn from shared RNG."""
-        empty = list(zip(*np.where(board == 0)))
-        idx = self.rng.randint(len(empty))
-        pos = empty[idx]
-        val = 2 if self.rng.random() < 0.9 else 4
-        return pos, int(val)
+    def _tile_value(self) -> int:
+        return 2 if self.rng.random_sample() < 0.9 else 4
 
-    def _get_legal_actions(self, board):
-        """Return list of legal actions for a board."""
-        from game import Game2048
-        legal = []
-        for a in range(4):
-            moved, _ = Game2048._move(board, a)
-            if not np.array_equal(moved, board):
-                legal.append(a)
-        return legal
+    def _spawn(self, board: np.ndarray, value: int):
+        """Place `value` on a random empty cell of `board`; returns (row, col) or None."""
+        empty = np.argwhere(board == 0)
+        if len(empty) == 0:
+            return None
+        r, c = empty[self.rng.randint(len(empty))]
+        board[r, c] = value
+        return int(r), int(c)
 
     def process_move(self, human_action: int):
-        """Process a human move and the AI's response. Returns result dict or None if illegal."""
-        if self.human_game_over or self.ai_game_over:
-            return None
+        """Apply the human move, then the AI's. Returns the new state, or None if illegal."""
+        with self.lock:
+            if self.human_game_over or self.ai_game_over:
+                return None
+            new_human, h_score = Game2048._move(self.human_board, human_action)
+            if np.array_equal(new_human, self.human_board):
+                return None
+            self.last_active = time.time()
 
-        from game import Game2048
+            spawn_val = self._tile_value()
+            self.human_board = new_human
+            self.human_score += int(h_score)
+            h_spawn = self._spawn(self.human_board, spawn_val)
 
-        # 1. Apply human action
-        old_human = self.human_board.copy()
-        new_human, h_score = Game2048._move(self.human_board, human_action)
-        if np.array_equal(new_human, old_human):
-            return None  # illegal move
+            ai_action = self.agent.select_action(self.ai_board)
+            a_spawn = None
+            if ai_action >= 0:
+                self.ai_board, a_score = Game2048._move(self.ai_board, ai_action)
+                self.ai_score += int(a_score)
+                a_spawn = self._spawn(self.ai_board, spawn_val)
 
-        self.human_board = new_human
-        self.human_score += int(h_score)
+            self.move_count += 1
+            self.human_game_over = not legal_actions(self.human_board)
+            self.ai_game_over = ai_action < 0 or not legal_actions(self.ai_board)
 
-        # 2. Generate shared tile value
-        spawn_val = 2 if self.rng.random() < 0.9 else 4
-
-        # 3. Spawn on human board
-        h_empty = list(zip(*np.where(self.human_board == 0)))
-        h_spawn_pos = None
-        if h_empty:
-            h_idx = self.rng.randint(len(h_empty))
-            h_spawn_pos = h_empty[h_idx]
-            self.human_board[h_spawn_pos[0], h_spawn_pos[1]] = spawn_val
-
-        # 4. AI selects and executes action
-        ai_legal = self._get_legal_actions(self.ai_board)
-        ai_action = -1
-        ai_action_name = "Game Over"
-        a_spawn_pos = None
-
-        if ai_legal:
-            ai_action = self.agent.select_action(self.ai_board, ai_legal)
-            old_ai = self.ai_board.copy()
-            new_ai, a_score = Game2048._move(self.ai_board, ai_action)
-            self.ai_board = new_ai
-            self.ai_score += int(a_score)
-            ai_action_name = ACTION_NAMES[ai_action]
-
-            # 5. Spawn on AI board (same value, random position on AI's board)
-            a_empty = list(zip(*np.where(self.ai_board == 0)))
-            if a_empty:
-                a_idx = self.rng.randint(len(a_empty))
-                a_spawn_pos = a_empty[a_idx]
-                self.ai_board[a_spawn_pos[0], a_spawn_pos[1]] = spawn_val
-
-        self.move_count += 1
-
-        # 6. Check game over for both
-        human_legal = self._get_legal_actions(self.human_board)
-        ai_legal_after = self._get_legal_actions(self.ai_board)
-        self.human_game_over = len(human_legal) == 0
-        self.ai_game_over = ai_action == -1 or len(ai_legal_after) == 0
-        game_over = self.human_game_over or self.ai_game_over
-
-        return {
-            "human_board": self.human_board.tolist(),
-            "human_score": self.human_score,
-            "human_spawn": [int(h_spawn_pos[0]), int(h_spawn_pos[1]), spawn_val] if h_spawn_pos is not None else None,
-            "ai_action": ai_action,
-            "ai_action_name": ai_action_name,
-            "ai_board": self.ai_board.tolist(),
-            "ai_score": self.ai_score,
-            "ai_spawn": [int(a_spawn_pos[0]), int(a_spawn_pos[1]), spawn_val] if a_spawn_pos is not None else None,
-            "game_over": game_over,
-            "human_game_over": self.human_game_over,
-            "ai_game_over": self.ai_game_over,
-            "move_count": self.move_count,
-        }
+            return {
+                "human_board": self.human_board.tolist(),
+                "human_score": self.human_score,
+                "human_spawn": [*h_spawn, spawn_val] if h_spawn else None,
+                "ai_action": ai_action,
+                "ai_action_name": ACTION_NAMES[ai_action] if ai_action >= 0 else "Game Over",
+                "ai_board": self.ai_board.tolist(),
+                "ai_score": self.ai_score,
+                "ai_spawn": [*a_spawn, spawn_val] if a_spawn else None,
+                "game_over": self.human_game_over or self.ai_game_over,
+                "human_game_over": self.human_game_over,
+                "ai_game_over": self.ai_game_over,
+                "move_count": self.move_count,
+            }
 
     def get_init_state(self):
-        return {
-            "session_id": self.id,
-            "board": self.human_board.tolist(),
-            "score": 0,
-        }
+        return {"session_id": self.id, "board": self.human_board.tolist(), "score": 0}
 
 
 class SessionManager:
-    SESSION_TTL = 1800  # 30 minutes
+    SESSION_TTL = 1800      # seconds of inactivity before a game expires
+    MAX_SESSIONS = 500
 
-    def __init__(self):
-        self._sessions: dict[str, GameSession] = {}
+    def __init__(self, ttl: float | None = None, max_sessions: int | None = None):
+        self.ttl = ttl if ttl is not None else self.SESSION_TTL
+        self.max_sessions = max_sessions if max_sessions is not None else self.MAX_SESSIONS
+        self._sessions: OrderedDict[str, GameSession] = OrderedDict()
+        self._lock = threading.Lock()
 
     def create(self, agent) -> GameSession:
-        self.cleanup()
         session = GameSession(agent)
-        self._sessions[session.id] = session
+        with self._lock:
+            self._cleanup()
+            self._sessions[session.id] = session
+            while len(self._sessions) > self.max_sessions:
+                self._sessions.popitem(last=False)
         return session
 
-    def get(self, session_id: str) -> GameSession | None:
-        return self._sessions.get(session_id)
+    def get(self, session_id) -> GameSession | None:
+        if not isinstance(session_id, str):
+            return None
+        with self._lock:
+            self._cleanup()
+            session = self._sessions.get(session_id)
+            if session is not None:
+                session.last_active = time.time()
+                self._sessions.move_to_end(session_id)
+            return session
 
-    def cleanup(self):
-        now = time.time()
-        expired = [sid for sid, s in self._sessions.items() if now - s.created_at > self.SESSION_TTL]
+    def __len__(self) -> int:
+        return len(self._sessions)
+
+    def _cleanup(self):
+        cutoff = time.time() - self.ttl
+        expired = [sid for sid, s in self._sessions.items() if s.last_active < cutoff]
         for sid in expired:
             del self._sessions[sid]

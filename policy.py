@@ -1,0 +1,176 @@
+"""
+Greedy move selection for evaluation, replays and the web app.
+
+One implementation, used everywhere a trained network picks a move:
+
+    policy = Policy.load("checkpoint/model.pt")
+    action = policy.select_action(board)            # board: raw 4×4 tile values
+    action = policy.select_action(board, depth=1)   # + one ply of expectimax
+
+depth=0 scores each move from the network alone. depth=1 also averages over
+every possible tile spawn after the move and assumes the best reply, which
+costs a few hundred network evaluations per move (~20 ms on one CPU core)
+and plays much better.
+
+Two value formulations are supported (see Config.value_target):
+  • "afterstate": Q(s,a) = r(s,a) + γ·V(x(s,a))
+  • "legacy":     Q(s,a) = V(x(s,a))  — the v1–v10 checkpoints
+"""
+
+from copy import deepcopy
+
+import numpy as np
+import torch
+
+from config import Config, legacy_config
+from gpu_game import _SCORE_TABLE_NP, _SLIDE_TABLE_NP, compute_afterstates
+from model import DQN, encode_boards_gpu_log2
+from rewards import action_prior, all_action_rewards, board_quality, to_log2
+
+SPAWNS = ((1, 0.9), (2, 0.1))  # (log2 tile, probability): a 2 or a 4
+
+
+class Policy:
+    def __init__(self, net: DQN, cfg: Config, device: str | torch.device = "cpu"):
+        if cfg.value_target not in ("afterstate", "legacy"):
+            raise ValueError(f"unknown value_target {cfg.value_target!r}")
+        self.net = net
+        self.cfg = cfg
+        self.device = torch.device(device)
+        self.slide_table = torch.from_numpy(_SLIDE_TABLE_NP).to(self.device)
+        self.score_table = torch.from_numpy(_SCORE_TABLE_NP).to(self.device)
+
+    # ── Construction ─────────────────────────────────────────────
+
+    @classmethod
+    def load(cls, path: str, device: str = "cpu", **overrides) -> "Policy":
+        """Load a checkpoint saved by DQNAgent.save (or an old v1–v10 one)."""
+        ckpt = torch.load(path, map_location=device, weights_only=True)
+        if "config" in ckpt:
+            cfg = Config.from_dict(ckpt["config"])
+        else:
+            cfg = legacy_config()
+            arch = ckpt.get("arch_config", {})
+            for key in ("use_noisy_nets", "use_qr_dqn", "num_quantiles", "noisy_sigma"):
+                if key in arch:
+                    setattr(cfg, key, arch[key])
+        for key, value in overrides.items():
+            if not hasattr(cfg, key):
+                raise AttributeError(f"Config has no field {key!r}")
+            setattr(cfg, key, value)
+        cfg.device = str(device)
+        net = DQN(cfg).to(device)
+        net.load_state_dict(ckpt["online_net"])
+        net.eval()
+        return cls(net, cfg, device)
+
+    @classmethod
+    def from_agent_net(cls, net: DQN, cfg: Config, device: str = "cpu") -> "Policy":
+        """Snapshot a training network onto `device` (used for in-training evaluation)."""
+        snapshot = deepcopy(net).to(device)
+        snapshot.eval()
+        return cls(snapshot, cfg, device)
+
+    # ── Values ───────────────────────────────────────────────────
+
+    @torch.no_grad()
+    def values(self, afterstates_log2: torch.Tensor) -> torch.Tensor:
+        """V(x) for (N, 4, 4) log2 afterstates → (N,). Noise off."""
+        if afterstates_log2.shape[0] == 0:
+            return torch.zeros(0, device=self.device)
+        was_training = self.net.training
+        self.net.eval()
+        try:
+            out = self.net(encode_boards_gpu_log2(afterstates_log2, self.cfg.num_channels))
+        finally:
+            self.net.train(was_training)
+        v = out.float().mean(dim=1)
+        if self.cfg.value_target == "afterstate":
+            v = v + board_quality(afterstates_log2, self.cfg)
+        return v
+
+    def _expand(self, boards_log2: torch.Tensor):
+        """All 4 afterstates, merge scores and legal masks for (N, 4, 4) boards."""
+        after, scores = compute_afterstates(boards_log2, self.slide_table, self.score_table)
+        legal = (after != boards_log2.unsqueeze(1)).flatten(2).any(dim=2)
+        return after, scores, legal
+
+    @torch.no_grad()
+    def move_values(self, boards_log2: torch.Tensor) -> torch.Tensor:
+        """
+        Depth-0 Q(s, a) for (N, 4, 4) log2 boards → (N, 4), WITHOUT the
+        hand-coded prior; illegal moves are −inf.
+        """
+        n = boards_log2.shape[0]
+        after, scores, legal = self._expand(boards_log2)
+        v = self.values(after.reshape(n * 4, 4, 4)).reshape(n, 4)
+        if self.cfg.value_target == "afterstate":
+            q = all_action_rewards(scores, self.cfg) + self.cfg.gamma * v
+        else:
+            q = v
+        return torch.where(legal, q, torch.full_like(q, float("-inf")))
+
+    # ── Action selection ─────────────────────────────────────────
+
+    def select_action(self, board: np.ndarray, depth: int = 0) -> int:
+        """Best move for one raw 4×4 board, or -1 if no move is legal."""
+        board_log2 = torch.from_numpy(to_log2(np.asarray(board, dtype=np.int64))).to(self.device)
+        if depth == 0:
+            scores = self._depth0_scores(board_log2.unsqueeze(0))[0]
+        elif depth == 1:
+            scores = self._depth1_scores(board_log2)
+        else:
+            raise ValueError("depth must be 0 or 1")
+        if torch.isinf(scores).all() and (scores < 0).all():
+            return -1
+        return int(scores.argmax().item())
+
+    def _depth0_scores(self, boards_log2: torch.Tensor) -> torch.Tensor:
+        _, _, legal = self._expand(boards_log2)
+        return self.move_values(boards_log2) + action_prior(legal.float(), self.cfg)
+
+    @torch.no_grad()
+    def _depth1_scores(self, board_log2: torch.Tensor) -> torch.Tensor:
+        cfg = self.cfg
+        after, scores, legal = self._expand(board_log2.unsqueeze(0))
+        after, scores, legal = after[0], scores[0], legal[0]
+        prior = action_prior(legal.float().unsqueeze(0), cfg)[0]
+        if not legal.any():
+            return prior
+
+        # Every (move, spawn cell, spawn tile) successor of every legal move.
+        successors, owner, probs = [], [], []
+        for a in range(4):
+            if not legal[a]:
+                continue
+            empties = (after[a] == 0).nonzero()
+            for r, c in empties.tolist():
+                for tile, p in SPAWNS:
+                    s2 = after[a].clone()
+                    s2[r, c] = tile
+                    successors.append(s2)
+                    owner.append(a)
+                    probs.append(p / len(empties))
+        succ = torch.stack(successors)
+        owner_t = torch.tensor(owner, device=self.device)
+        probs_t = torch.tensor(probs, device=self.device, dtype=torch.float32)
+
+        # Best reply from each successor, chosen with the same rules as play.
+        q2 = self.move_values(succ)                                   # (K, 4)
+        _, _, legal2 = self._expand(succ)
+        best = (q2 + action_prior(legal2.float(), cfg)).argmax(dim=1)
+        reply = q2.gather(1, best.unsqueeze(1)).squeeze(1)
+        reply = torch.where(legal2.any(dim=1), reply, torch.zeros_like(reply))  # game over → 0
+
+        expected = torch.zeros(4, device=self.device).index_add_(0, owner_t, probs_t * reply)
+        if cfg.value_target == "afterstate":
+            q = all_action_rewards(scores.unsqueeze(0), cfg)[0] + cfg.gamma * expected
+        else:
+            # Legacy values include the reward of the move that produced them,
+            # so the step reward here is the one those runs trained on:
+            # merge reward + Φ(s') − Φ(s), with s' the board after the spawn.
+            step = all_action_rewards(scores.unsqueeze(0), cfg)[0]
+            shaping = torch.zeros(4, device=self.device).index_add_(
+                0, owner_t, probs_t * board_quality(succ, cfg))
+            q = step + shaping - board_quality(board_log2.unsqueeze(0), cfg)[0] + cfg.gamma * expected
+        return torch.where(legal, q, torch.full_like(q, float("-inf"))) + prior

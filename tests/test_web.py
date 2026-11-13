@@ -1,0 +1,73 @@
+import time
+
+import pytest
+
+import app as web_app
+from game_session import SessionManager
+
+GOOD = [[2, 0, 0, 0], [0, 2, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]
+
+
+@pytest.fixture(scope="module")
+def client():
+    web_app.SETTINGS["depth"] = 0  # keep the suite fast; depth 1 is covered in test_policy
+    return web_app.app.test_client()
+
+
+def test_move_valid(client):
+    r = client.post("/api/move", json={"board": GOOD})
+    assert r.status_code == 200
+    assert r.get_json()["action"] in r.get_json()["legal"]
+
+
+@pytest.mark.parametrize("body", [
+    None, {}, {"board": "hello"}, {"board": [[2, 0], [0, 2]]},
+    {"board": [[3, 0, 0, 0], [0, 2, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]},
+    {"board": [[65536, 0, 0, 0], [0, 2, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]},
+    {"board": [[2.0, 0, 0, 0], [0, 2, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]},
+    {"board": [[True, 0, 0, 0], [0, 2, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]},
+])
+def test_move_rejects_bad_boards_as_json_400(client, body):
+    r = client.post("/api/move", json=body) if body is not None else client.post("/api/move")
+    assert r.status_code == 400
+    assert "error" in r.get_json()
+
+
+def test_game_flow_and_bad_actions(client):
+    sid = client.post("/api/game/new").get_json()["session_id"]
+    for bad in [None, 7, -1, "up", 1.0, True]:
+        r = client.post("/api/game/move", json={"session_id": sid, "human_action": bad})
+        assert r.status_code == 400, bad
+    moved = False
+    for a in range(4):
+        r = client.post("/api/game/move", json={"session_id": sid, "human_action": a})
+        if r.status_code == 200:
+            data = r.get_json()
+            assert data["move_count"] == 1 and len(data["ai_board"]) == 4
+            moved = True
+            break
+    assert moved
+
+
+def test_unknown_session_is_json_404(client):
+    r = client.post("/api/game/move", json={"session_id": "nope", "human_action": 0})
+    assert r.status_code == 404 and "error" in r.get_json()
+
+
+def test_replay_path_traversal_blocked(client):
+    assert client.get("/api/replays/..%2F..%2Fconfig.json").status_code in (400, 404)
+
+
+def test_sessions_are_capped_and_expire_when_idle():
+    mgr = SessionManager(ttl=0.2, max_sessions=3)
+    agent = web_app.get_agent()
+    ids = [mgr.create(agent).id for _ in range(5)]
+    assert len(mgr) == 3 and mgr.get(ids[0]) is None and mgr.get(ids[-1]) is not None
+
+    keep = mgr.create(agent).id
+    time.sleep(0.12)
+    assert mgr.get(keep) is not None      # activity refreshes the timer
+    time.sleep(0.12)
+    assert mgr.get(keep) is not None
+    time.sleep(0.25)
+    assert mgr.get(keep) is None

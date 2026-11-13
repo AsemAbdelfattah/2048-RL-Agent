@@ -881,6 +881,16 @@ input[type="range"]::-webkit-slider-thumb {
   font-size: 1rem;
 }
 
+#versus-mode .versus-container {
+  touch-action: none;
+}
+
+@media (pointer: coarse) {
+  .touch-controls {
+    display: flex;
+  }
+}
+
 /* ═══════════════════════════════════════════════════════════
    RESPONSIVE
    ═══════════════════════════════════════════════════════════ */

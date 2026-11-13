@@ -1,11 +1,11 @@
 """
 Watch a trained DQN agent play 2048 in the terminal.
 
-Run:  python play.py                          # uses latest checkpoint
-      python play.py checkpoints/dqn_ep500.pt # specific checkpoint
-      python play.py --delay 0.1              # faster playback
+Run:  python play.py                                   # the deployed checkpoint/model.pt
+      python play.py runs/v11/checkpoints/dqn_final.pt  # specific checkpoint
+      python play.py --depth 1 --delay 0.1              # with lookahead, faster playback
 
-The agent plays with ε=0 (pure exploitation, no random moves).
+The agent plays greedily with exploration noise off.
 Each board state is rendered with ANSI colors in the terminal.
 """
 
@@ -16,9 +16,10 @@ import time
 
 import numpy as np
 
-from config import Config
 from game import Game2048, ACTION_NAMES
-from agent import DQNAgent
+from policy import Policy
+
+DEFAULT_CHECKPOINT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "checkpoint", "model.pt")
 
 
 # ── ANSI color codes for different tile values ───────────────────
@@ -50,7 +51,7 @@ def render_colored_board(board: np.ndarray, score: int, move: int, action_name: 
     # Move cursor up to overwrite previous board (skip on first render)
     if move > 0:
         # Board is 9 lines (4 rows + separators) + 2 info lines = ~12 lines
-        sys.stdout.write(f"\033[13A")
+        sys.stdout.write("\033[13A")
 
     width = 7
     sep = "+" + (("-" * width + "+") * 4)
@@ -70,61 +71,32 @@ def render_colored_board(board: np.ndarray, score: int, move: int, action_name: 
     print(f"Max tile: {int(board.max())}")
 
 
-def find_latest_checkpoint(checkpoint_dir: str) -> str | None:
-    """Find the most recently modified .pt file in the checkpoint dir."""
-    ckpt_dir = os.path.join(os.getcwd(), checkpoint_dir)
-    if not os.path.isdir(ckpt_dir):
-        return None
-    pts = [f for f in os.listdir(ckpt_dir) if f.endswith(".pt")]
-    if not pts:
-        return None
-    pts.sort(key=lambda f: os.path.getmtime(os.path.join(ckpt_dir, f)))
-    return os.path.join(ckpt_dir, pts[-1])
-
-
-def play(checkpoint_path: str | None = None, num_games: int = 3, delay: float = 0.3):
-    cfg = Config()
-    agent = DQNAgent(cfg)
-
-    # Find checkpoint
-    if checkpoint_path is None:
-        checkpoint_path = find_latest_checkpoint(cfg.checkpoint_dir)
-
-    if checkpoint_path is None or not os.path.exists(checkpoint_path):
-        print("No checkpoint found. Train first with: python train.py")
+def play(checkpoint_path: str = DEFAULT_CHECKPOINT, num_games: int = 3,
+         delay: float = 0.3, depth: int = 0):
+    if not os.path.exists(checkpoint_path):
+        print(f"Checkpoint not found: {checkpoint_path}")
         return
-
     print(f"Loading checkpoint: {checkpoint_path}")
-    agent.load(checkpoint_path)
-
-    # Force no exploration
-    agent.total_steps = cfg.epsilon_decay_steps + 1  # ensures ε = ε_end ≈ 0
-
-    env = Game2048(size=cfg.board_size)
+    policy = Policy.load(checkpoint_path)
+    env = Game2048()
 
     for game_num in range(1, num_games + 1):
-        print(f"\n{'='*40}")
-        print(f"  Game {game_num} / {num_games}")
-        print(f"{'='*40}\n")
-
+        print(f"\n{'='*40}\n  Game {game_num} / {num_games}\n{'='*40}\n")
         board = env.reset()
-        done = False
         move_count = 0
-
         render_colored_board(board, env.score, move_count, "Start")
         time.sleep(delay)
 
-        while not done:
-            legal_actions = env.get_legal_actions()
-            if not legal_actions:
+        while True:
+            action = policy.select_action(board, depth=depth)
+            if action < 0:
                 break
-
-            action = agent.select_action(board, legal_actions)
-            board, reward, done, info = env.step(action)
+            board, _, done, _ = env.step(action)
             move_count += 1
-
             render_colored_board(board, env.score, move_count, ACTION_NAMES[action])
             time.sleep(delay)
+            if done:
+                break
 
         print(f"\nGame Over!  Score: {env.score}  |  Max Tile: {int(env.board.max())}  |  Moves: {move_count}")
 
@@ -133,9 +105,10 @@ def play(checkpoint_path: str | None = None, num_games: int = 3, delay: float = 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Watch DQN agent play 2048")
-    parser.add_argument("checkpoint", nargs="?", default=None, help="Path to checkpoint .pt file")
+    parser.add_argument("checkpoint", nargs="?", default=DEFAULT_CHECKPOINT, help="Path to checkpoint .pt file")
+    parser.add_argument("--depth", type=int, default=0, choices=(0, 1), help="1 = one-ply lookahead")
     parser.add_argument("--games", type=int, default=3, help="Number of games to play (default: 3)")
     parser.add_argument("--delay", type=float, default=0.3, help="Seconds between moves (default: 0.3)")
     args = parser.parse_args()
 
-    play(checkpoint_path=args.checkpoint, num_games=args.games, delay=args.delay)
+    play(checkpoint_path=args.checkpoint, num_games=args.games, delay=args.delay, depth=args.depth)

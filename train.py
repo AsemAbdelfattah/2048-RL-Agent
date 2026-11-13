@@ -1,51 +1,48 @@
 """
-Training loop for the 2048 DQN agent.
+Training loop for the 2048 afterstate agent.
 
-Run:  python train.py             # start fresh
-      python train.py --resume    # resume from latest checkpoint
+Run:  python train.py                              # new run in runs/<timestamp>/
+      python train.py --run-dir runs/v11           # named run
+      python train.py --run-dir runs/v11 --resume  # continue the latest checkpoint
+      python train.py --episodes 500 --wandb       # override length, log to Weights & Biases
 
-Stop:  Ctrl+C (saves a checkpoint automatically before exiting)
+Stop:  Ctrl+C (saves a checkpoint before exiting)
 
-What happens:
-    1. Creates N parallel 2048 games and a DQN agent.
-    2. Each iteration: batch-select actions for all N games, step them,
-       store transitions, and periodically train on random mini-batches.
-    3. Every `log_freq` episodes, prints a summary (avg score, max tile, ε, loss).
-    4. Every `save_freq` episodes, saves a checkpoint and training stats.
+Each run directory gets:
+    config.json          the exact Config used
+    checkpoints/         dqn_ep<N>.pt every save_freq episodes, dqn_final.pt at the end
+    training_stats.json  per-episode scores/tiles, losses, and evaluation results
+    replays/             milestone and top-5 replays for the web viewer
 
-Speed optimisations (vs. the naive single-env loop):
-    • N environments run in parallel → batched network forward passes
-    • Vectorized board encoding via encode_boards_batch()
-    • Legal actions cached in game.py and passed through info dict
+Every save_freq episodes the current network also plays cfg.eval_games
+seeded games with exploration noise off; those are the numbers to compare
+between runs (training scores include exploration).
 """
 
 import argparse
 import json
 import os
-import time
 import random
+import time
 from collections import defaultdict
-from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 
+import numpy as np
 import torch
-import wandb
 from tqdm import tqdm
 
-import numpy as np
-
-# ── CUDA high-performance mode ────────────────────────────────────────
-# These must be set before any CUDA operations.
 if torch.cuda.is_available():
-    torch.backends.cudnn.benchmark = True       # auto-tune conv algorithms for fixed input sizes
-    torch.backends.cudnn.allow_tf32 = True       # TF32 convolutions (Ampere+ GPUs, ~2× throughput)
-    torch.backends.cuda.matmul.allow_tf32 = True # TF32 matrix multiplications (Linear layers)
+    torch.backends.cudnn.benchmark = True
+    torch.backends.cudnn.allow_tf32 = True
+    torch.backends.cuda.matmul.allow_tf32 = True
 
+from agent import DQNAgent
 from config import Config
-from game import Game2048, ACTION_NAMES
-from agent import DQNAgent, board_quality_batch
+from game import ACTION_NAMES, Game2048
 from gpu_game import VectorizedGame2048
 from replay import record_replay
+from rewards import merge_reward
 
 
 TOP_N = 5              # number of best-game replays to keep
@@ -205,9 +202,10 @@ def _update_top_replays(top_replays, episode, score, max_tile, history, cfg):
 
 
 def _save_stats(cfg, all_scores, all_max_tiles, all_losses, all_epsilons,
-                agent, start_time, start_episode):
+                agent, start_time, start_episode, evals):
     """Write training stats to disk so plot.py can read them at any time."""
     stats = {
+        "evals": evals,
         "scores": all_scores,
         "max_tiles": all_max_tiles,
         "losses": all_losses,
@@ -232,10 +230,21 @@ def _find_latest_checkpoint(checkpoint_dir: str) -> str | None:
     return os.path.join(checkpoint_dir, pts[-1])
 
 
+def _run_eval(agent, cfg, episode):
+    """Noise-free evaluation of the current online net on seeded CPU games."""
+    from evaluate import play_game, summarize
+    from policy import Policy
+    policy = Policy.from_agent_net(agent.online_net, cfg, device="cpu")
+    results = [play_game(policy, seed=10_000 + i) for i in range(cfg.eval_games)]
+    summary = summarize(results)
+    summary["episode"] = episode
+    return summary
+
+
 def _handle_episode_end(
     episode, score, max_tile, agent, cfg,
     all_scores, all_max_tiles, all_epsilons, all_losses,
-    best_score, start_time, start_episode,
+    best_score, start_time, start_episode, evals, wandb,
 ):
     """Bookkeeping that runs whenever a single environment finishes its game."""
     all_scores.append(score)
@@ -273,20 +282,21 @@ def _handle_episode_end(
 
         eps_per_sec = len(all_scores) / elapsed if elapsed > 0 else 0.0
 
-        wandb.log({
-            "avg_score": avg_score,
-            "best_score": best_score,
-            "avg_loss": avg_loss,
-            "window_max_tile": avg_max,
-            **tile_rates,
-            "epsilon": agent.epsilon,
-            "learning_rate": agent.current_lr,
-            "total_steps": agent.total_steps,
-            "train_steps": agent.train_steps,
-            "replay_buffer_size": len(agent.replay_buffer),
-            "eps_per_sec": eps_per_sec,
-            "elapsed_min": mins,
-        }, step=episode)
+        if wandb is not None:
+            wandb.log({
+                "avg_score": avg_score,
+                "best_score": best_score,
+                "avg_loss": avg_loss,
+                "window_max_tile": avg_max,
+                **tile_rates,
+                "epsilon": agent.epsilon,
+                "learning_rate": agent.current_lr,
+                "total_steps": agent.total_steps,
+                "train_steps": agent.train_steps,
+                "replay_buffer_size": len(agent.replay_buffer),
+                "eps_per_sec": eps_per_sec,
+                "elapsed_min": mins,
+            }, step=episode)
 
         tqdm.write(
             f"Ep {episode:>6} | "
@@ -307,14 +317,25 @@ def _handle_episode_end(
     if episode % cfg.save_freq == 0:
         ckpt_path = f"{cfg.checkpoint_dir}/dqn_ep{episode}.pt"
         agent.save(ckpt_path)
+        if cfg.eval_games > 0:
+            ev = _run_eval(agent, cfg, episode)
+            evals.append(ev)
+            tqdm.write(
+                f"  → Eval ({ev['games']} games, no noise): mean {ev['mean_score']:.0f} "
+                f"± {ev['sem']:.0f} | median {ev['median_score']:.0f} | "
+                f"≥2048 {ev['rates']['2048']:.0%} | ≥4096 {ev['rates']['4096']:.0%}"
+            )
+            if wandb is not None:
+                wandb.log({"eval_mean_score": ev["mean_score"],
+                           "eval_rate_ge_2048": ev["rates"]["2048"]}, step=episode)
         _save_stats(cfg, all_scores, all_max_tiles, all_losses,
-                    all_epsilons, agent, start_time, start_episode)
+                    all_epsilons, agent, start_time, start_episode, evals)
         tqdm.write(f"  → Saved checkpoint: {ckpt_path}")
 
     # ── Milestone replay recording ───────────────────────────
     if episode % cfg.replay_freq == 0:
         Path(cfg.replay_dir).mkdir(parents=True, exist_ok=True)
-        replay_env = Game2048(size=cfg.board_size)
+        replay_env = Game2048(size=cfg.board_size, rng=np.random.RandomState(episode))
         replay_data = record_replay(agent, replay_env, episode=episode)
         replay_path = f"{cfg.replay_dir}/replay_ep{episode}.json"
         with open(replay_path, "w") as f:
@@ -328,304 +349,254 @@ def _handle_episode_end(
     return best_score
 
 
-def train(cfg: Config | None = None, resume: bool = False):
+def _prepare_run_dir(cfg: Config, run_dir: Path, resume: bool) -> Config:
+    """Point cfg's paths into run_dir and record (or reload) its config.json."""
+    config_path = run_dir / "config.json"
+    if resume:
+        if not config_path.exists():
+            raise SystemExit(f"--resume: {config_path} not found")
+        saved = Config.from_dict(json.loads(config_path.read_text()))
+        saved.num_episodes = cfg.num_episodes  # allow extending a run
+        cfg = saved
+    else:
+        if (run_dir / "checkpoints").exists() and any((run_dir / "checkpoints").iterdir()):
+            raise SystemExit(f"{run_dir} already has checkpoints; use --resume or another --run-dir")
+        run_dir.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps(cfg.to_dict(), indent=2))
+    cfg.checkpoint_dir = str(run_dir / "checkpoints")
+    cfg.stats_path = str(run_dir / "training_stats.json")
+    cfg.replay_dir = str(run_dir / "replays")
+    return cfg
+
+
+def train(cfg: Config | None = None, run_dir: str | None = None,
+          resume: bool = False, use_wandb: bool = False):
     cfg = cfg or Config()
+    run_path = Path(run_dir or f"runs/{datetime.now():%Y%m%d-%H%M%S}")
+    cfg = _prepare_run_dir(cfg, run_path, resume)
     n_envs = cfg.num_envs
 
-    # ── Seed for reproducibility ──────────────────────────────────
-    seed = cfg.seed
-    if seed is None:
-        seed = random.randint(0, 2**31 - 1)
-        cfg.seed = seed  # record so it's logged to wandb
+    # ── Seed ──────────────────────────────────────────────────────
+    seed = cfg.seed if cfg.seed is not None else random.randint(0, 2**31 - 1)
+    cfg.seed = seed
     torch.manual_seed(seed)
     np.random.seed(seed % (2**32))
     random.seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+    print(f"Run directory: {run_path}")
     print(f"Random seed: {seed}")
 
-    # ── Use performance cores only (avoids slow efficiency cores on Apple Silicon) ─
-    perf_cores = max(1, os.cpu_count() - 2)
-    torch.set_num_threads(perf_cores)
+    torch.set_num_threads(max(1, (os.cpu_count() or 2) - 2))
 
-    # ── Weights & Biases ──────────────────────────────────────────
-    wandb.init(
-        project="2048-dqn",
-        config=asdict(cfg),
-        resume="allow" if resume else None,
-    )
+    wandb = None
+    if use_wandb:
+        import wandb
+        wandb.init(project="2048-dqn", name=run_path.name, config=cfg.to_dict(),
+                   dir=str(run_path), resume="allow" if resume else None)
 
-    # ── Setup ────────────────────────────────────────────────────
     agent = DQNAgent(cfg)
     device = agent.device
-
-    # GPU game engine — all N environments run on GPU
     gpu_envs = VectorizedGame2048(n_envs, device)
 
-    # Stats tracking
     all_scores: list[float] = []
     all_max_tiles: list[int] = []
     all_losses: list[float] = []
     all_epsilons: list[float] = []
+    evals: list[dict] = []
     start_episode = 0
-
     best_score = 0
     start_time = time.time()
-
     Path(cfg.checkpoint_dir).mkdir(parents=True, exist_ok=True)
 
-    # ── Resume from checkpoint ───────────────────────────────────
     if resume:
         ckpt_path = _find_latest_checkpoint(cfg.checkpoint_dir)
-        if ckpt_path:
-            agent.load(ckpt_path)
-            print(f"Resumed from checkpoint: {ckpt_path}")
-            print(f"  Agent is at step {agent.total_steps}, train step {agent.train_steps}")
-
-            if os.path.exists(cfg.stats_path):
-                with open(cfg.stats_path) as f:
-                    prev_stats = json.load(f)
-                all_scores = prev_stats.get("scores", [])
-                all_max_tiles = prev_stats.get("max_tiles", [])
-                all_losses = prev_stats.get("losses", [])
-                all_epsilons = prev_stats.get("epsilons", [])
-                start_episode = prev_stats.get("last_episode", len(all_scores))
-                best_score = max(all_scores) if all_scores else 0
-                print(f"  Restored stats: {start_episode} previous episodes, best score {best_score}")
-        else:
-            print("No checkpoint found — starting fresh")
+        if ckpt_path is None:
+            raise SystemExit(f"--resume: no checkpoint in {cfg.checkpoint_dir}")
+        agent.load(ckpt_path)
+        print(f"Resumed from {ckpt_path} (env step {agent.total_steps}, train step {agent.train_steps})")
+        if os.path.exists(cfg.stats_path):
+            with open(cfg.stats_path) as f:
+                prev = json.load(f)
+            all_scores = prev.get("scores", [])
+            all_max_tiles = prev.get("max_tiles", [])
+            all_losses = prev.get("losses", [])
+            all_epsilons = prev.get("epsilons", [])
+            evals = prev.get("evals", [])
+            start_episode = prev.get("last_episode", len(all_scores))
+            best_score = max(all_scores) if all_scores else 0
 
     remaining = cfg.num_episodes - start_episode
     if remaining <= 0:
-        print(f"Already completed {start_episode}/{cfg.num_episodes} episodes. Nothing to do.")
-        print("Increase num_episodes in config.py or start fresh (without --resume).")
+        print(f"Already completed {start_episode}/{cfg.num_episodes} episodes; pass --episodes to extend.")
         return
 
-    print(f"\nTraining episodes {start_episode + 1} → {cfg.num_episodes}  ({remaining} remaining)")
-    print(f"Parallel GPU environments: {n_envs}")
-    print(f"Device: {device}")
-    print(f"PyTorch CPU threads: {torch.get_num_threads()}")
-    print(f"Replay buffer fills to {cfg.min_replay_size} before training starts")
-    if cfg.use_afterstate:
-        print(f"Architecture: Afterstate V-network (single V stream, no Dueling)")
-    else:
-        print(f"Architecture: Dueling DQN (V + A streams)")
-    if cfg.use_noisy_nets:
-        print(f"Exploration: NoisyNets (σ={cfg.noisy_sigma}), ε-greedy disabled")
-    else:
-        print(f"ε decays from {cfg.epsilon_start} → {cfg.epsilon_end} over {cfg.epsilon_decay_steps} steps")
-    if cfg.use_qr_dqn:
-        print(f"QR-DQN: {cfg.num_quantiles} quantiles (distributional RL)")
-    if cfg.lr_schedule == "cosine_restart":
-        peak_str = f", restart peak={cfg.lr_restart_peak:.0e}" if cfg.lr_restart_peak < cfg.learning_rate else ""
-        print(f"LR schedule: cosine warm restart (T0={cfg.lr_T0:,}, T_mult={cfg.lr_T_mult}, {cfg.learning_rate:.0e} ↔ {cfg.lr_end:.0e}{peak_str})")
-    elif cfg.lr_schedule == "piecewise":
-        lrs = [f"{lr:.0e}" for _, lr in cfg.lr_milestones]
-        print(f"LR schedule: piecewise linear ({' → '.join(lrs)})")
-    elif cfg.lr_schedule == "cosine":
-        print(f"LR schedule: cosine decay (T={cfg.lr_total_steps:,}, {cfg.learning_rate:.0e} → {cfg.lr_end:.0e})")
-    elif cfg.lr_schedule == "exponential":
-        print(f"LR schedule: exponential decay (k={cfg.lr_exp_k}, {cfg.learning_rate:.0e} → {cfg.lr_end:.0e})")
-    else:
-        print(f"LR schedule: polynomial decay (power={cfg.lr_power}, {cfg.learning_rate:.0e} → {cfg.lr_end:.0e})")
-    print(f"Ctrl+C to stop (checkpoint saved automatically)\n")
+    print(f"\nTraining episodes {start_episode + 1} → {cfg.num_episodes} ({remaining} remaining)")
+    print(f"Device: {device} | parallel envs: {n_envs} | CPU threads: {torch.get_num_threads()}")
+    print(f"Value target: afterstate | rewards: {cfg.reward_mode}"
+          + (f" ×{cfg.reward_scale:g}" if cfg.reward_mode == "linear" else "")
+          + f" | γ={cfg.gamma} | n-step={cfg.n_step_returns}")
+    print("Exploration: " + (f"NoisyNets (σ={cfg.noisy_sigma})" if cfg.use_noisy_nets
+                             else f"ε {cfg.epsilon_start} → {cfg.epsilon_end} over {cfg.epsilon_decay_steps:,} steps"))
+    print(f"LR schedule: {cfg.lr_schedule}, {cfg.learning_rate:.0e} → {cfg.lr_end:.0e} "
+          f"over {cfg.lr_total_steps:,} train steps")
+    print("Ctrl+C to stop (checkpoint saved automatically)\n")
 
-    # ── Initialise GPU environments ───────────────────────────────
-    boards = gpu_envs.reset_all()  # (N, 4, 4) log2 on GPU
-
-    # Pre-compute move results (cached across iterations to halve env_step time)
+    boards = gpu_envs.reset_all()
     cached_results, cached_scores = gpu_envs._move_all_directions(boards)
     legal_masks = (cached_results != boards.unsqueeze(1)).any(dim=3).any(dim=2).float()
 
-    # Phi cache for reward shaping
-    phi_cache = board_quality_batch(boards, cfg)  # (N,) on GPU
-
-    # Per-env score tracking (for episode end detection)
-    # gpu_envs.scores tracks cumulative scores on GPU
-
-    # Top-N replay recording
     recording_active = False
     env_histories: list[list | None] = [None] * n_envs
     top_replays: list[tuple[int, int, dict]] = []
-
-    # Track which step in the train_freq cycle we need to train
     last_train_step = agent.total_steps
+    lr_floor_warned = False
 
-    # ── Profiler ─────────────────────────────────────────────────
     profiler = TrainProfiler(enabled=True, report_every=20_000)
-
     episode_count = start_episode
     pbar = tqdm(total=remaining, desc="Training")
 
-    # ── Main training loop ───────────────────────────────────────
     try:
         while episode_count < cfg.num_episodes:
-            # 1. GPU: select actions (no CPU transfer)
             profiler.tick("action_select")
-            actions = agent.select_actions_gpu(
-                boards, legal_masks,
-                all_afterstates=cached_results if cfg.use_afterstate else None,
-            )
-
-            # Save pre-step state
+            actions = agent.select_actions_gpu(boards, legal_masks, cached_results, cached_scores)
             prev_boards = boards.clone()
-            prev_phi = phi_cache.clone()
 
-            # 2. GPU: step all envs using cached move results (1 lookup instead of 2)
             profiler.tick("env_step")
-            boards, rewards, dones, legal_masks, cached_results, cached_scores = \
+            boards, merge_scores, dones, legal_masks, cached_results, cached_scores = \
                 gpu_envs.step_with_cache(actions, cached_results, cached_scores)
+            step_rewards = merge_reward(merge_scores, actions == 0, cfg)
 
-            # 3. GPU: compute board quality for new states
-            profiler.tick("board_quality")
-            phi_cache = board_quality_batch(boards, cfg)
-
-            # 4. CPU transfer for replay buffer storage
             profiler.tick("cpu_transfer")
             prev_cpu = prev_boards.cpu().numpy()
             next_cpu = boards.cpu().numpy()
             actions_cpu = actions.cpu().numpy()
-            rewards_cpu = rewards.cpu().numpy()
+            merge_cpu = merge_scores.cpu().numpy()
+            rewards_cpu = step_rewards.cpu().numpy()
             dones_cpu = dones.cpu().numpy()
-            phi_s_cpu = prev_phi.cpu().numpy()
-            phi_ns_cpu = phi_cache.cpu().numpy()
             masks_cpu = legal_masks.cpu().numpy()
 
-            # 5. CPU: n-step + replay buffer
             profiler.tick("store")
-            agent.store_batch(
-                prev_cpu, actions_cpu, rewards_cpu, next_cpu,
-                dones_cpu, phi_s_cpu, phi_ns_cpu, masks_cpu,
-            )
+            agent.store_batch(prev_cpu, actions_cpu, rewards_cpu, next_cpu, dones_cpu, masks_cpu)
 
-            # 6. Handle episode ends
+            # Record moves of in-progress games for the top-N replays
+            # (the original loop only ever recorded the start and final boards)
+            if recording_active:
+                live_scores = gpu_envs.scores.cpu().numpy()
+                for idx in range(n_envs):
+                    if env_histories[idx] is not None and not dones_cpu[idx]:
+                        raw = np.where(next_cpu[idx] > 0, 1 << next_cpu[idx], 0).astype(int)
+                        _record_step(env_histories[idx], raw, int(actions_cpu[idx]),
+                                     float(merge_cpu[idx]), int(live_scores[idx]), int(raw.max()))
+
             profiler.tick("episode_end")
             if dones_cpu.any():
                 done_indices = np.where(dones_cpu)[0]
-
-                # Read scores BEFORE resetting
                 scores_cpu = gpu_envs.scores.cpu().numpy()
 
                 for idx in done_indices:
                     if episode_count >= cfg.num_episodes:
                         break
-
-                    # Get max tile and score from the terminal board
-                    terminal_board_log2 = next_cpu[idx]
-                    raw_board = np.where(terminal_board_log2 > 0,
-                                        1 << terminal_board_log2, 0).astype(int)
+                    raw_board = np.where(next_cpu[idx] > 0, 1 << next_cpu[idx], 0).astype(int)
                     max_tile = int(raw_board.max())
                     score = int(scores_cpu[idx])
-
                     episode_count += 1
 
-                    # Record step for top-N replay tracking
                     if recording_active and env_histories[idx] is not None:
-                        _record_step(
-                            env_histories[idx], raw_board, int(actions_cpu[idx]),
-                            float(rewards_cpu[idx]), score, max_tile,
-                        )
+                        _record_step(env_histories[idx], raw_board, int(actions_cpu[idx]),
+                                     float(merge_cpu[idx]), score, max_tile)
 
                     best_score = _handle_episode_end(
-                        episode_count, score, max_tile,
-                        agent, cfg,
+                        episode_count, score, max_tile, agent, cfg,
                         all_scores, all_max_tiles, all_epsilons, all_losses,
-                        best_score, start_time, start_episode,
+                        best_score, start_time, start_episode, evals, wandb,
                     )
 
-                    # Activate recording once any game crosses the threshold
                     if not recording_active and score >= TOP_MIN_SCORE:
                         recording_active = True
-                        tqdm.write(
-                            f"  ★ Score {score} ≥ {TOP_MIN_SCORE} — "
-                            f"top-{TOP_N} replay recording activated"
-                        )
-
-                    # Check if this game qualifies for the top-N leaderboard
+                        tqdm.write(f"  ★ Score {score} ≥ {TOP_MIN_SCORE} — top-{TOP_N} replay recording activated")
                     if recording_active and env_histories[idx] is not None:
-                        _update_top_replays(
-                            top_replays, episode_count,
-                            score, max_tile,
-                            env_histories[idx], cfg,
-                        )
+                        _update_top_replays(top_replays, episode_count, score, max_tile,
+                                            env_histories[idx], cfg)
                     pbar.update(1)
 
-                # Reset done environments on GPU
-                done_indices_gpu = torch.from_numpy(done_indices.astype(np.int64)).to(device)
-                gpu_envs.reset_envs(done_indices_gpu)
-
-                # Recompute phi, legal masks, and move cache for reset envs
-                phi_cache[done_indices_gpu] = board_quality_batch(
-                    gpu_envs.boards[done_indices_gpu], cfg,
-                )
-                reset_results, reset_scores = gpu_envs._move_all_directions(
-                    gpu_envs.boards[done_indices_gpu]
-                )
-                cached_results[done_indices_gpu] = reset_results
-                cached_scores[done_indices_gpu] = reset_scores
-                legal_masks[done_indices_gpu] = (
-                    reset_results != gpu_envs.boards[done_indices_gpu].unsqueeze(1)
+                done_gpu = torch.from_numpy(done_indices.astype(np.int64)).to(device)
+                gpu_envs.reset_envs(done_gpu)
+                reset_results, reset_scores = gpu_envs._move_all_directions(gpu_envs.boards[done_gpu])
+                cached_results[done_gpu] = reset_results
+                cached_scores[done_gpu] = reset_scores
+                legal_masks[done_gpu] = (
+                    reset_results != gpu_envs.boards[done_gpu].unsqueeze(1)
                 ).any(dim=3).any(dim=2).float()
+                boards = gpu_envs.boards
 
-                # Init game histories for reset envs
                 if recording_active:
-                    for idx in done_indices:
-                        raw_board = np.where(
-                            gpu_envs.boards[idx].cpu().numpy() > 0,
-                            1 << gpu_envs.boards[idx].cpu().numpy(), 0,
-                        ).astype(int)
-                        env_histories[idx] = _init_game_history(raw_board)
+                    reset_cpu = gpu_envs.boards[done_gpu].cpu().numpy()
+                    for j, idx in enumerate(done_indices):
+                        raw = np.where(reset_cpu[j] > 0, 1 << reset_cpu[j], 0).astype(int)
+                        env_histories[idx] = _init_game_history(raw)
 
-            # 7. Train — catch up for all env steps taken this iteration
             if len(agent.replay_buffer) >= max(cfg.min_replay_size, cfg.batch_size):
                 while agent.total_steps - last_train_step >= cfg.train_freq:
                     profiler.tick("train_step")
                     agent.train_step()
                     profiler.end()
-
                     if agent.train_steps % 100 == 0:
                         all_losses.append(agent.last_loss)
-
                     last_train_step += cfg.train_freq
+                if (not lr_floor_warned and cfg.lr_schedule in ("cosine", "polynomial", "exponential")
+                        and agent.train_steps > cfg.lr_total_steps):
+                    lr_floor_warned = True
+                    tqdm.write(f"  ! LR reached its floor ({cfg.lr_end:.0e}) at train step "
+                               f"{cfg.lr_total_steps:,}; raise lr_total_steps for longer runs")
 
             profiler.step()
 
     except KeyboardInterrupt:
-        current_ep = start_episode + len(all_scores)
-        print(f"\n\nCtrl+C received at episode {current_ep} — saving before exit…")
+        current_ep = episode_count
+        print(f"\n\nCtrl+C at episode {current_ep} — saving before exit…")
         ckpt_path = f"{cfg.checkpoint_dir}/dqn_ep{current_ep}.pt"
         agent.save(ckpt_path)
-        _save_stats(cfg, all_scores, all_max_tiles, all_losses,
-                    all_epsilons, agent, start_time, start_episode)
-        print(f"  → Saved checkpoint: {ckpt_path}")
-        print(f"  → Saved stats: {cfg.stats_path}")
-        print(f"\nResume later with:  python train.py --resume")
+        _save_stats(cfg, all_scores, all_max_tiles, all_losses, all_epsilons,
+                    agent, start_time, start_episode, evals)
+        print(f"  → Saved {ckpt_path} and {cfg.stats_path}")
+        print(f"\nResume with:  python train.py --run-dir {run_path} --resume")
         pbar.close()
-        wandb.finish()
+        if wandb is not None:
+            wandb.finish()
         return
 
     pbar.close()
-
-    # ── Final save ───────────────────────────────────────────────
     agent.save(f"{cfg.checkpoint_dir}/dqn_final.pt")
-    _save_stats(cfg, all_scores, all_max_tiles, all_losses,
-                all_epsilons, agent, start_time, start_episode)
+    _save_stats(cfg, all_scores, all_max_tiles, all_losses, all_epsilons,
+                agent, start_time, start_episode, evals)
 
     elapsed = time.time() - start_time
-    print(f"\nDone! {cfg.num_episodes} episodes in {elapsed / 60:.1f} minutes")
-    print(f"Best score: {best_score}")
+    print(f"\nDone! {cfg.num_episodes} episodes in {elapsed / 60:.1f} minutes. Best training score: {best_score}")
     print(f"Final checkpoint: {cfg.checkpoint_dir}/dqn_final.pt")
-    print(f"Stats saved to: {cfg.stats_path}")
-    print(f"Run `python plot.py` to see training curves")
-    print(f"Run `python play.py` to watch the agent play")
-    wandb.finish()
+    print(f"Evaluate:  python evaluate.py {cfg.checkpoint_dir}/dqn_final.pt --depth 1")
+    print(f"Plot:      python plot.py {cfg.stats_path}")
+    if wandb is not None:
+        wandb.finish()
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Train 2048 DQN agent")
-    parser.add_argument(
-        "--resume", action="store_true",
-        help="Resume training from the latest checkpoint"
-    )
+    parser = argparse.ArgumentParser(description="Train the 2048 afterstate agent")
+    parser.add_argument("--run-dir", help="output directory (default: runs/<timestamp>)")
+    parser.add_argument("--resume", action="store_true", help="continue the latest checkpoint in --run-dir")
+    parser.add_argument("--episodes", type=int, help="override Config.num_episodes")
+    parser.add_argument("--seed", type=int, help="override Config.seed")
+    parser.add_argument("--device", help="override Config.device (cpu, mps, cuda)")
+    parser.add_argument("--wandb", action="store_true", help="log to Weights & Biases")
     args = parser.parse_args()
-    train(resume=args.resume)
+    if args.resume and not args.run_dir:
+        parser.error("--resume needs --run-dir")
+
+    cfg = Config()
+    if args.episodes:
+        cfg.num_episodes = args.episodes
+    if args.seed is not None:
+        cfg.seed = args.seed
+    if args.device:
+        cfg.device = args.device
+    train(cfg, run_dir=args.run_dir, resume=args.resume, use_wandb=args.wandb)

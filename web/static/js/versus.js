@@ -12,10 +12,53 @@ let vsProcessing = false;
 let vsHumanMilestones, vsAiMilestones;
 
 const BOARD_SIZE_VS = 320;
+const IS_TOUCH = window.matchMedia('(pointer: coarse)').matches;
+const MOVE_HINT = IS_TOUCH ? 'Swipe the boards or use the arrows' : 'Use arrow keys to play';
 
 function initVersus() {
   vsHumanRenderer = new BoardRenderer('versus-human-board', { size: BOARD_SIZE_VS });
   vsAiRenderer = new BoardRenderer('versus-ai-board', { size: BOARD_SIZE_VS });
+  enableSwipe(document.querySelector('#versus-mode .versus-container'), versusHumanMove);
+}
+
+// ── Swipe gestures (touch screens) ───────────────────────────
+// Swipes anywhere over the two boards move the human board.
+
+function enableSwipe(el, onMove) {
+  if (!el) return;
+  const MIN_DIST = 30;
+  let startX = 0, startY = 0, tracking = false;
+
+  el.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1) { tracking = false; return; }
+    startX = e.touches[0].clientX;
+    startY = e.touches[0].clientY;
+    tracking = true;
+  }, { passive: true });
+
+  // Stop the page from scrolling while a swipe is in progress
+  el.addEventListener('touchmove', (e) => {
+    if (tracking) e.preventDefault();
+  }, { passive: false });
+
+  el.addEventListener('touchend', (e) => {
+    if (!tracking) return;
+    tracking = false;
+    const dx = e.changedTouches[0].clientX - startX;
+    const dy = e.changedTouches[0].clientY - startY;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < MIN_DIST) return;
+    if (Math.abs(dx) > Math.abs(dy)) onMove(dx > 0 ? 1 : 3);
+    else onMove(dy > 0 ? 2 : 0);
+  });
+}
+
+async function readError(resp, fallback) {
+  try {
+    const body = await resp.json();
+    return body.error || fallback;
+  } catch (e) {
+    return fallback;
+  }
 }
 
 async function newVersusGame() {
@@ -31,10 +74,14 @@ async function newVersusGame() {
   document.getElementById('versus-ai-gameover').classList.remove('visible');
   closeVersusResult();
 
-  setVsStatus('human', 'Use arrow keys to play');
+  setVsStatus('human', MOVE_HINT);
 
   try {
     const resp = await fetch('/api/game/new', { method: 'POST' });
+    if (!resp.ok) {
+      setVsStatus('gameover', await readError(resp, 'Could not start a game'));
+      return;
+    }
     const data = await resp.json();
 
     vsSessionId = data.session_id;
@@ -86,7 +133,12 @@ async function versusHumanMove(action) {
 
     if (!resp.ok) {
       vsProcessing = false;
-      setVsStatus('human', 'Use arrow keys to play');
+      if (resp.status === 404) {
+        vsSessionId = null;
+        setVsStatus('gameover', 'This game expired \u2014 press New Game');
+      } else {
+        setVsStatus('human', await readError(resp, MOVE_HINT));
+      }
       return;
     }
 
@@ -127,7 +179,7 @@ async function versusHumanMove(action) {
         }
         showVersusResult();
       } else {
-        setVsStatus('human', 'Your turn \u2014 use arrow keys');
+        setVsStatus('human', 'Your turn \u2014 ' + MOVE_HINT.toLowerCase());
       }
 
       vsProcessing = false;

@@ -1,11 +1,12 @@
 """
-Hyperparameter configuration for 2048 DQN agent.
+Hyperparameter configuration for the 2048 afterstate agent.
 
-Every tunable value lives here. Other files import from this module,
-so you change a number once and it propagates everywhere.
+Every tunable value lives here. Training saves the full config next to each
+run (``config.json``) and inside every checkpoint, so a checkpoint can always
+be evaluated with the exact settings it was trained with.
 """
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, fields
 
 
 @dataclass
@@ -15,33 +16,39 @@ class Config:
     device: str = "auto"           # "cpu", "mps", "cuda", or "auto"
     seed: int | None = 315753868   # random seed for reproducibility (None = random each run)
 
+    # ── Value target ─────────────────────────────────────────────
+    # "afterstate": V(x) predicts the rewards that come AFTER afterstate x,
+    #               and moves are chosen by argmax r(s,a) + γ·V(x(s,a)).
+    # "legacy":     the formulation the v1–v10 runs used, where V(x) also
+    #               absorbed the reward of the move that produced x. Only
+    #               supported for inference on old checkpoints.
+    value_target: str = "afterstate"
+
     # ── Neural Network ───────────────────────────────────────────
     # Number of one-hot channels: empty (0) + tiles 2^1 … 2^15
     num_channels: int = 16
     conv_filters: int = 128    # filters per conv layer
-    fc_hidden: int = 128       # first hidden layer in value/advantage streams
-    fc_hidden_2: int = 64      # second hidden layer in value/advantage streams
-    fc_dropout: float = 0.1    # dropout in value/advantage FC layers (ignored when use_noisy_nets=True)
+    fc_hidden: int = 128       # first hidden layer in the value stream
+    fc_hidden_2: int = 64      # second hidden layer in the value stream
+    fc_dropout: float = 0.1    # dropout in FC layers (ignored when use_noisy_nets=True)
 
     # ── Replay Buffer ────────────────────────────────────────────
-    replay_buffer_size: int = 250_000  # moderate buffer — balances diversity with turnover
+    replay_buffer_size: int = 250_000
     min_replay_size: int = 5_000       # fill this many transitions before training
     batch_size: int = 256
 
     # ── Optimiser ────────────────────────────────────────────────
     learning_rate: float = 1e-4     # max LR (peak of each cosine cycle / start for others)
     lr_end: float = 2e-5            # min LR (cosine eta_min / polynomial-exponential floor)
-    lr_schedule: str = "cosine"  # "cosine", "cosine_restart", "piecewise", "polynomial", or "exponential"
+    lr_schedule: str = "cosine"     # "cosine", "cosine_restart", "piecewise", "polynomial", or "exponential"
 
-    # cosine warm restart: CosineAnnealingWarmRestarts with capped restart peak.
-    # LR oscillates between learning_rate and lr_end, with each cycle getting
-    # longer by T_mult. Restarts let the optimizer escape local minima.
-    # Cycle 1 peaks at learning_rate; cycle 2+ peaks at lr_restart_peak.
-    lr_T0: int = 200_000            # first cycle length in train steps (faithful-dew default)
-    lr_T_mult: int = 2              # cycle length multiplier (cycle_k = T0 × T_mult^k)
-    lr_restart_peak: float = 8e-5   # LR at restart for cycle 2+ (≤ learning_rate; set lower to cap spikes)
+    # cosine warm restart: LR oscillates between learning_rate and lr_end,
+    # each cycle T_mult× longer. Cycle 2+ peaks at lr_restart_peak.
+    lr_T0: int = 200_000
+    lr_T_mult: int = 2
+    lr_restart_peak: float = 8e-5
 
-    # piecewise linear: list of (step, lr) waypoints — linearly interpolates between them.
+    # piecewise linear: list of (train_step, lr) waypoints.
     lr_milestones: tuple = (
         (0,         1e-4),
         (250_000,   1e-4),
@@ -52,62 +59,99 @@ class Config:
         (2_600_000, 2e-5),
     )
 
-    lr_total_steps: int = 250_000  # cosine/polynomial/exponential: steps over which LR decays to lr_end
+    # cosine/polynomial/exponential: train steps over which LR decays to lr_end.
+    # The v10 run took ~1.5M train steps for 12,500 episodes; the old default
+    # (250K) left the LR at its floor for the last 83% of training.
+    lr_total_steps: int = 1_500_000
     lr_power: float = 3.0           # polynomial only: 1=linear, 3=cubic concave
-    lr_exp_k: float = 5.0           # exponential only: steepness (3=gentle, 5=moderate, 7=aggressive)
-    max_grad_norm: float = 10.0     # gradient clipping (relaxed for 128-filter model)
+    lr_exp_k: float = 5.0           # exponential only: 3=gentle, 5=moderate, 7=aggressive
+    max_grad_norm: float = 10.0
 
-    # ── DQN ──────────────────────────────────────────────────────
-    gamma: float = 0.995            # discount factor (longer horizon helps plan merges)
-    tau: float = 0.003              # soft target update rate (Polyak averaging, faster tracking for smaller buffer)
-    train_freq: int = 8             # env steps between SGD updates (16 envs × 8 steps = 128 transitions per update)
+    # ── TD learning ──────────────────────────────────────────────
+    gamma: float = 0.995            # discount factor
+    tau: float = 0.003              # soft target update rate (Polyak averaging)
+    train_freq: int = 8             # env steps between SGD updates
     n_step_returns: int = 5         # n-step returns for faster credit assignment
 
     # ── Prioritized Experience Replay ─────────────────────────────
     per_alpha: float = 0.6            # priority exponent (0 = uniform, 1 = full prioritisation)
     per_beta_start: float = 0.4       # IS weight exponent start (anneals to 1.0)
-    per_beta_steps: int = 400_000     # steps over which beta anneals to 1.0 (faster correction for smaller buffer)
+    per_beta_steps: int = 400_000     # env steps over which beta anneals to 1.0
 
-    # ── Exploration (linear ε-decay) ─────────────────────────────
-    # When use_noisy_nets=True, epsilon is ignored (NoisyNets handles exploration).
+    # ── Exploration ──────────────────────────────────────────────
+    # ε-greedy is only used when use_noisy_nets=False.
     epsilon_start: float = 1.0
     epsilon_end: float = 0.01
-    epsilon_decay_steps: int = 1_500_000  # steps over which ε decays linearly
+    epsilon_decay_steps: int = 1_500_000
 
-    # ── NoisyNets ──────────────────────────────────────────────────
     use_noisy_nets: bool = True       # NoisyLinear replaces ε-greedy exploration
     noisy_sigma: float = 0.5          # initial noise magnitude (factorized Gaussian)
 
     # ── QR-DQN (Quantile Regression) ──────────────────────────────
-    use_qr_dqn: bool = True           # distributional RL via quantile regression
-    num_quantiles: int = 51            # number of quantile atoms (paper default)
+    use_qr_dqn: bool = True
+    num_quantiles: int = 51
 
-    # ── Afterstate Value Learning ──────────────────────────────────
-    use_afterstate: bool = True        # learn V(afterstate) instead of Q(s,a)
-    # Afterstate = board after the player's deterministic move but BEFORE
-    # the random tile spawn.  Multiple (state, action) pairs can map to
-    # the same afterstate, so the network generalises better.  Replaces
-    # the Dueling (V + A) architecture with a single V stream.
+    # ── Rewards ──────────────────────────────────────────────────
+    # How a move's merge score becomes a reward:
+    #   "linear": score × reward_scale — proportional to the game score, so the
+    #             agent maximises score rather than the number of merges.
+    #   "log":    log2(score + 1)
+    #   "loglog": log2(log2(score + 1) + 1) — what v1–v10 used; a 2048 merge
+    #             is worth only ~2× a 4 merge.
+    reward_mode: str = "linear"
+    reward_scale: float = 1 / 16      # linear only; keeps values near the old scale
+    merge_up_bonus: float = 1.0       # extra reward when a merge happens on UP
 
-    # ── Reward Shaping (potential-based) ─────────────────────────
+    # ── Corner-strategy prior (potential-based shaping) ──────────
+    # Φ(x) scores how well an afterstate follows the "biggest tile in the
+    # top-right, top row ordered" strategy. It is added to the network's
+    # value: V(x) = net(x) + Φ(x). That is mathematically the same as
+    # potential-based reward shaping (it does not change which policy is
+    # optimal), it just gives the agent a strong starting hint.
     shape_order_weight: float = 1.0       # top-row ordering (L→R non-decreasing)
-    shape_corner_weight: float = 0.5      # corner-max at [0,3] (top-right)
-    shape_dominance_weight: float = 0.5   # top row should hold the highest tiles
+    shape_corner_weight: float = 0.5      # largest tile at [0,3]
+    shape_dominance_weight: float = 0.5   # top row holds the largest tiles
 
-    # ── Directional Bias (up & right toward top-right corner) ──
-    # DOWN is always blocked unless it's the only legal move.
-    # UP/RIGHT get a constant Q-value bonus throughout the entire game.
-    move_bias_strength: float = 2.0       # Q-value bonus for up/right
-    merge_up_bonus: float = 1.0           # extra reward when a merge occurs on UP action
+    # ── Hand-coded move rules ────────────────────────────────────
+    # These are part of the policy, applied identically when acting, when
+    # computing TD targets, in evaluation and in the web app.
+    block_down: bool = True               # DOWN only when it is the only legal move
+    move_bias_strength: float = 2.0       # value bonus for UP and RIGHT
 
     # ── Training Loop ────────────────────────────────────────────
     num_envs: int = 16                # parallel GPU game environments
     num_episodes: int = 12_500
-    log_freq: int = 100             # print summary every N episodes
-    save_freq: int = 500            # checkpoint every N episodes
-    replay_freq: int = 1_000        # record a replay every N episodes (50 milestones)
+    log_freq: int = 100               # print summary every N episodes
+    save_freq: int = 500              # checkpoint + evaluation every N episodes
+    replay_freq: int = 1_000          # record a replay every N episodes
+    eval_games: int = 30              # noise-free evaluation games per checkpoint (0 = off)
 
-    # ── Paths ────────────────────────────────────────────────────
+    # ── Paths (relative to the run directory) ────────────────────
     checkpoint_dir: str = "checkpoints"
     stats_path: str = "training_stats.json"
     replay_dir: str = "replays"
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Config":
+        """Build a Config from a saved dict, ignoring unknown keys."""
+        known = {f.name for f in fields(cls)}
+        kwargs = {k: v for k, v in data.items() if k in known}
+        if isinstance(kwargs.get("lr_milestones"), list):
+            kwargs["lr_milestones"] = tuple(tuple(m) for m in kwargs["lr_milestones"])
+        return cls(**kwargs)
+
+
+# Settings the v1–v10 checkpoints were trained with. Old checkpoints carry no
+# config, so inference rebuilds it from these values.
+LEGACY_OVERRIDES = {
+    "value_target": "legacy",
+    "reward_mode": "loglog",
+    "lr_total_steps": 250_000,
+}
+
+
+def legacy_config() -> Config:
+    return Config(**LEGACY_OVERRIDES)
