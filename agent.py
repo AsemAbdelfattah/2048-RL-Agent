@@ -24,20 +24,32 @@ potential-based reward shaping.
 Other components: Double DQN (online net picks the bootstrap move, target
 net values it), n-step returns, prioritized replay (SumTree), QR-DQN
 quantile Huber loss, NoisyNets exploration, Polyak target updates.
+
+Who does what
+-------------
+The CPU plays the games, stores moves and prepares mini-batches; the GPU only
+runs and updates the networks. start_train_step() hands the GPU one update
+and returns at once, so the next moves are played while it works;
+finish_train_step() waits for it. Moves and replay priorities therefore use
+weights that are one update old.
 """
 
 import math
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import torch
 import torch.nn as nn
+from numba import njit
 from torch.optim.lr_scheduler import LambdaLR
 
 from config import Config
-from gpu_game import _SCORE_TABLE_NP, _SLIDE_TABLE_NP, compute_afterstates
-from model import DQN, encode_boards_gpu_log2
+from fast_game import FastGame2048, expand, unpack
+from model import DQN, encode_boards_gpu_log2, resample_noise
 from rewards import action_prior, all_action_rewards, board_quality
+
+LOSS_EVERY = 100  # train steps between loss read-outs
 
 
 # ── Sum Tree (for Prioritized Experience Replay) ─────────────────────
@@ -55,13 +67,6 @@ class SumTree:
         while self.capacity < capacity:
             self.capacity <<= 1
         self.tree = np.zeros(2 * self.capacity - 1, dtype=np.float64)
-
-    def update(self, leaf_idx: int, priority: float):
-        tree_idx = leaf_idx + self.capacity - 1
-        self.tree[tree_idx] = priority
-        while tree_idx > 0:
-            tree_idx = (tree_idx - 1) // 2
-            self.tree[tree_idx] = self.tree[2 * tree_idx + 1] + self.tree[2 * tree_idx + 2]
 
     def batch_update(self, leaf_indices: np.ndarray, priorities: np.ndarray):
         """Set many leaves, then recompute their ancestors level by level."""
@@ -102,11 +107,11 @@ class SumTree:
 class ReplayBuffer:
     """
     Prioritized replay of n-step transitions:
-    (state, action, n-step return, bootstrap state, done, bootstrap legal mask).
-    Boards are stored in log2 form.
+    (afterstate x_t, n-step return, bootstrap board s_{t+n}, done).
+    Boards are packed into one 64-bit integer each (see fast_game.py).
     """
 
-    def __init__(self, capacity: int, board_size: int = 4, alpha: float = 0.6):
+    def __init__(self, capacity: int, alpha: float = 0.6):
         self.capacity = capacity
         self.alpha = alpha
         self.pos = 0
@@ -114,28 +119,28 @@ class ReplayBuffer:
         self._max_priority = 1.0
         self.tree = SumTree(capacity)
 
-        self.states = np.zeros((capacity, board_size, board_size), dtype=np.int64)
-        self.next_states = np.zeros((capacity, board_size, board_size), dtype=np.int64)
-        self.actions = np.zeros(capacity, dtype=np.int64)
-        self.rewards = np.zeros(capacity, dtype=np.float32)
+        self.afterstates = np.zeros(capacity, dtype=np.uint64)
+        self.boot_boards = np.zeros(capacity, dtype=np.uint64)
+        self.returns = np.zeros(capacity, dtype=np.float32)
         self.dones = np.zeros(capacity, dtype=np.float32)
-        self.next_legal_masks = np.zeros((capacity, 4), dtype=np.float32)
 
-    def push(self, state, action, reward, next_state, done, next_legal_mask):
-        i = self.pos
-        self.states[i] = state
-        self.next_states[i] = next_state
-        self.actions[i] = action
-        self.rewards[i] = reward
-        self.dones[i] = float(done)
-        self.next_legal_masks[i] = next_legal_mask
+    def push(self, afterstates, returns, boot_boards, dones):
+        """Add a batch of transitions, overwriting the oldest when full."""
+        count = len(afterstates)
+        if count == 0:
+            return
+        i = (self.pos + np.arange(count)) % self.capacity
+        self.afterstates[i] = afterstates
+        self.returns[i] = returns
+        self.boot_boards[i] = boot_boards
+        self.dones[i] = dones
         # New transitions get max priority so they are sampled at least once
-        self.tree.update(i, self._max_priority ** self.alpha)
-        self.pos = (self.pos + 1) % self.capacity
-        self.size = min(self.size + 1, self.capacity)
+        self.tree.batch_update(i, np.full(count, self._max_priority ** self.alpha))
+        self.pos = (self.pos + count) % self.capacity
+        self.size = min(self.size + count, self.capacity)
 
-    def sample(self, batch_size: int, beta: float = 0.4) -> tuple:
-        """Stratified proportional sample with importance-sampling weights."""
+    def sample(self, batch_size: int, beta: float = 0.4) -> tuple[np.ndarray, np.ndarray]:
+        """Stratified proportional sample: indices and importance-sampling weights."""
         total = self.tree.total
         segment = total / batch_size
         values = np.arange(batch_size, dtype=np.float64) * segment
@@ -146,18 +151,7 @@ class ReplayBuffer:
 
         priorities = self.tree.tree[indices + self.tree.capacity - 1]
         weights = (self.size * priorities / total) ** (-beta)
-        weights /= weights.max()
-
-        return (
-            self.states[indices],
-            torch.from_numpy(self.actions[indices]),
-            torch.from_numpy(self.rewards[indices]),
-            self.next_states[indices],
-            torch.from_numpy(self.dones[indices]),
-            torch.from_numpy(self.next_legal_masks[indices]),
-            torch.from_numpy(weights.astype(np.float32)),
-            indices,
-        )
+        return indices, (weights / weights.max()).astype(np.float32)
 
     def update_priorities(self, indices: np.ndarray, td_errors: np.ndarray):
         priorities = (np.abs(td_errors) + 1e-6) ** self.alpha
@@ -170,66 +164,91 @@ class ReplayBuffer:
         return self.size
 
 
-# ── N-step accumulator ────────────────────────────────────────────────
+# ── N-step returns ───────────────────────────────────────────────────
 
-class NStepAccumulator:
+@njit(cache=True)
+def _nstep_push(pending_after, pending_reward, count, gamma, afterstates, rewards, boards, dones,
+                out_after, out_return, out_boot, out_done):
+    n = pending_after.shape[1]
+    m = 0
+    for i in range(len(afterstates)):
+        c = count[i]
+        pending_after[i, c] = afterstates[i]
+        pending_reward[i, c] = rewards[i]
+        c += 1
+        ready = c if dones[i] else (1 if c == n else 0)
+        for start in range(ready):
+            ret, discount = 0.0, 1.0
+            for k in range(start + 1, c):
+                ret += discount * pending_reward[i, k]
+                discount *= gamma
+            out_after[m], out_return[m] = pending_after[i, start], ret
+            out_boot[m], out_done[m] = boards[i], dones[i]
+            m += 1
+        if dones[i]:
+            c = 0
+        elif c == n:
+            for k in range(1, n):
+                pending_after[i, k - 1] = pending_after[i, k]
+                pending_reward[i, k - 1] = pending_reward[i, k]
+            c -= 1
+        count[i] = c
+    return m
+
+
+class NStepBuffer:
     """
-    Turns consecutive steps of one game into n-step afterstate transitions.
+    Turns consecutive moves of N parallel games into n-step transitions.
 
-    Step t is (s_t, a_t, r_t, s_{t+1}, done_t, legal_mask(s_{t+1})).
+    Move t reaches afterstate x_t, earns r_t and leads to board s_{t+1}.
     The target for V(x_t) is
 
         R_t  +  γ^(n-1) · max_a [ r(s_{t+n}, a) + γ·V(x(s_{t+n}, a)) ]
         R_t  =  Σ_{k=1}^{n-1} γ^(k-1) · r_{t+k}
 
-    so r_t itself is excluded. This class emits (s_t, a_t, R_t, s_{t+n},
-    done, legal_mask(s_{t+n})); the max is taken in train_step. When the game
-    ends inside the window, every pending step is flushed with done=True and
-    no bootstrap term.
+    so r_t itself is excluded. This class emits (x_t, R_t, s_{t+n}, done); the
+    max is taken in the training step. When a game ends inside the window,
+    every pending move is flushed with done=True and no bootstrap term.
     """
 
-    def __init__(self, n: int, gamma: float):
-        self.n = n
+    def __init__(self, num_envs: int, n: int, gamma: float):
         self.gamma = gamma
-        self.buffer: list[tuple] = []
+        self._after = np.zeros((num_envs, n), dtype=np.uint64)
+        self._reward = np.zeros((num_envs, n), dtype=np.float64)
+        self._count = np.zeros(num_envs, dtype=np.int64)
 
-    def push(self, state, action, reward, next_state, done, next_legal_mask) -> list[tuple]:
-        self.buffer.append((state, action, reward, next_state, done, next_legal_mask))
-        if done:
-            ready = [self._transition(i, done=True) for i in range(len(self.buffer))]
-            self.buffer.clear()
-            return ready
-        if len(self.buffer) == self.n:
-            ready = [self._transition(0, done=False)]
-            self.buffer.pop(0)
-            return ready
-        return []
-
-    def _transition(self, start: int, done: bool) -> tuple:
-        ret = sum(self.gamma ** (k - start - 1) * self.buffer[k][2]
-                  for k in range(start + 1, len(self.buffer)))
-        state, action = self.buffer[start][0], self.buffer[start][1]
-        _, _, _, boot_state, _, boot_mask = self.buffer[-1]
-        return (state, action, ret, boot_state, done, boot_mask)
+    def push(self, afterstates, rewards, boards, dones) -> tuple[np.ndarray, ...]:
+        """One move from every game; returns the transitions that became complete."""
+        most = self._after.size
+        out = (np.empty(most, np.uint64), np.empty(most, np.float64),
+               np.empty(most, np.uint64), np.empty(most, np.bool_))
+        m = _nstep_push(self._after, self._reward, self._count, self.gamma,
+                        afterstates, rewards, boards, dones, *out)
+        return tuple(column[:m] for column in out)
 
 
 # ── Quantile Huber Loss (QR-DQN) ─────────────────────────────────────
 
-def quantile_huber_loss(predicted: torch.Tensor, target: torch.Tensor,
-                        taus: torch.Tensor, kappa: float = 1.0):
+def quantile_huber(predicted: torch.Tensor, target: torch.Tensor,
+                   taus: torch.Tensor | None, weights: torch.Tensor):
     """
-    Quantile regression Huber loss (Dabney et al., 2018).
+    Quantile regression Huber loss (Dabney et al., 2018, κ = 1) and its
+    gradient, written out so autograd need not store the (batch, N, N) terms.
 
-    predicted, target : (batch, N) quantiles;  taus : (N,) midpoints.
-    Returns per-sample loss (batch,) and mean |δ| (batch,) for PER priorities.
+    predicted, target : (batch, N) quantiles;  taus : (N,) midpoints, or None
+    for a plain Huber loss on one value;  weights : (batch,) sample weights.
+
+    Returns d(loss)/d(predicted), the mean |δ| per sample for PER priorities,
+    and the scalar loss = mean over the batch of weights · per-sample loss.
     """
+    batch, n = predicted.shape
     delta = target[:, None, :] - predicted[:, :, None]          # (batch, N, N)
     abs_delta = delta.abs()
-    huber = torch.where(abs_delta <= kappa, 0.5 * delta ** 2, kappa * (abs_delta - 0.5 * kappa))
-    tau_weights = (taus[None, :, None] - (delta < 0).float()).abs()
-    loss = (tau_weights * huber / kappa).mean(dim=2).mean(dim=1)
-    td_errors = abs_delta.mean(dim=2).mean(dim=1)
-    return loss, td_errors
+    side = 1.0 if taus is None else (taus[None, :, None] - (delta < 0).float()).abs()
+    grad = -(side * delta.clamp(-1.0, 1.0)).mean(dim=2) * weights[:, None] / (n * batch)
+    huber = torch.where(abs_delta <= 1.0, 0.5 * delta ** 2, abs_delta - 0.5)
+    loss = (weights * (side * huber).mean(dim=(1, 2))).mean()
+    return grad, abs_delta.mean(dim=(1, 2)), loss
 
 
 # ── Learning-rate schedules ──────────────────────────────────────────
@@ -277,12 +296,57 @@ def build_lr_lambda(cfg: Config):
 
 # ── Agent ─────────────────────────────────────────────────────────────
 
+def flatten_parameters(net: nn.Module) -> nn.Parameter:
+    """
+    Move a network's weights into one buffer that its parameters are views of.
+
+    Gradient clipping, Adam and the Polyak update then handle one tensor
+    instead of one per layer, which saves most of their GPU calls. Gradients
+    are views of the returned parameter's .grad, so clear them with
+    .grad.zero_(), never by setting them to None.
+    """
+    params = list(net.parameters())
+    flat = nn.Parameter(torch.cat([p.data.flatten() for p in params]))
+    flat.grad = torch.zeros_like(flat)
+    start = 0
+    for p in params:
+        end = start + p.numel()
+        p.data = flat.data[start:end].view_as(p)
+        p.grad = flat.grad[start:end].view_as(p)
+        start = end
+    return flat
+
+
+class Batch(NamedTuple):
+    """
+    A mini-batch of B transitions with all non-network work already done.
+
+    boards     (5B, 4, 4) uint8 — the B afterstates x_t, then the 4 afterstates
+               reachable from each bootstrap board s'
+    candidates (K,) — which of those 4B next afterstates the move rules allow;
+               the others are never chosen, so the network skips them
+    numbers    (B, 11) float — see the column names below
+    """
+    indices: np.ndarray
+    boards: torch.Tensor
+    candidates: torch.Tensor
+    numbers: torch.Tensor
+
+
+MOVE_SCORE = slice(0, 4)   # r(s', a) + γ·Φ(x') + prior(a), to rank the moves
+MOVE_TARGET = slice(4, 8)  # the target without its network term
+BOOT_SCALE = slice(8, 9)   # factor on the target network's quantiles (0 if done)
+POTENTIAL = slice(9, 10)   # Φ(x_t)
+WEIGHT = 10                # importance-sampling weight
+
+
 class DQNAgent:
     """
-    Workflow per iteration of the vectorized training loop:
-        select_actions_gpu(...)  — pick moves for all envs
-        store_batch(...)         — feed steps through the n-step accumulators
-        train_step()             — one SGD update every cfg.train_freq env steps
+    Workflow per iteration of the training loop:
+        select_actions(game)     — pick a move in every game (CPU)
+        store_batch(...)         — feed the moves through the n-step buffer
+        finish_train_step()      — wait for the previous update
+        start_train_step()       — start one update every cfg.train_freq moves
     """
 
     def __init__(self, cfg: Config | None = None):
@@ -307,26 +371,26 @@ class DQNAgent:
         self.target_net.load_state_dict(self.online_net.state_dict())
         # With NoisyNets the target net keeps its noise on (per the paper).
         self.target_net.train(self.cfg.use_noisy_nets)
+        self._online_flat = flatten_parameters(self.online_net)
+        self._target_flat = flatten_parameters(self.target_net)
+        self._noisy_layers = self.online_net.noisy_layers() + self.target_net.noisy_layers()
 
-        self.optimizer = torch.optim.Adam(self.online_net.parameters(), lr=self.cfg.learning_rate)
+        # CPU copy of the online net that picks the moves
+        self.acting_net = DQN(self.cfg).requires_grad_(False)
+        self._acting_flat = flatten_parameters(self.acting_net)
+        self._refresh_acting_net()
+
+        self.optimizer = torch.optim.Adam([self._online_flat], lr=self.cfg.learning_rate)
         self.scheduler = LambdaLR(self.optimizer, lr_lambda=build_lr_lambda(self.cfg))
 
-        # Mixed precision on CUDA only
-        self.device_type = self.device.type
-        self.use_amp = self.device_type == "cuda"
-        self.scaler = torch.amp.GradScaler(self.device_type) if self.use_amp else None
-
-        self.replay_buffer = ReplayBuffer(self.cfg.replay_buffer_size, self.cfg.board_size,
-                                          alpha=self.cfg.per_alpha)
-        self.nstep_accumulators = [NStepAccumulator(self.cfg.n_step_returns, self.cfg.gamma)
-                                   for _ in range(self.cfg.num_envs)]
+        self.replay_buffer = ReplayBuffer(self.cfg.replay_buffer_size, alpha=self.cfg.per_alpha)
+        self.nstep = NStepBuffer(self.cfg.num_envs, self.cfg.n_step_returns, self.cfg.gamma)
 
         self.total_steps = 0
         self.train_steps = 0
-        self._last_loss_tensor = None
-
-        self.slide_table = torch.from_numpy(_SLIDE_TABLE_NP).to(self.device)
-        self.score_table = torch.from_numpy(_SCORE_TABLE_NP).to(self.device)
+        self.last_loss = 0.0
+        self._next_batch: Batch | None = None
+        self._running: tuple[np.ndarray, torch.Tensor, bool] | None = None
 
     # ── Schedules ────────────────────────────────────────────────
 
@@ -347,168 +411,209 @@ class DQNAgent:
     def current_lr(self) -> float:
         return self.optimizer.param_groups[0]["lr"]
 
-    @property
-    def last_loss(self) -> float:
-        return self._last_loss_tensor.item() if self._last_loss_tensor is not None else 0.0
-
     # ── Values ───────────────────────────────────────────────────
 
     def _value_quantiles(self, net: DQN, afterstates_log2: torch.Tensor) -> torch.Tensor:
         """net(x) + Φ(x) per quantile: (B, 4, 4) → (B, N)."""
         encoded = encode_boards_gpu_log2(afterstates_log2, self.cfg.num_channels)
-        with torch.amp.autocast(self.device_type, enabled=self.use_amp):
-            out = net(encoded)
-        return out.float() + board_quality(afterstates_log2, self.cfg).unsqueeze(1)
+        return net(encoded) + board_quality(afterstates_log2, self.cfg).unsqueeze(1)
 
     # ── Acting (training) ────────────────────────────────────────
 
+    def _refresh_acting_net(self):
+        self._acting_flat.data.copy_(self._online_flat.data)
+
     @torch.no_grad()
-    def select_actions_gpu(self, boards_log2: torch.Tensor, legal_masks: torch.Tensor,
-                           all_afterstates: torch.Tensor | None = None,
-                           all_scores: torch.Tensor | None = None) -> torch.Tensor:
-        """
-        Exploratory moves for all envs (N,) on the training device.
+    def select_actions(self, game: FastGame2048) -> np.ndarray:
+        """Exploratory moves (N,) for the current boards of all games."""
+        cfg = self.cfg
+        n = len(game.boards)
+        legal_masks = torch.from_numpy(game.legal).float()
+        afterstates = torch.from_numpy(unpack(game.afterstates))
+        rewards = all_action_rewards(torch.from_numpy(game.merge_scores), cfg)
 
-        boards_log2 (N, 4, 4), legal_masks (N, 4); all_afterstates (N, 4, 4, 4)
-        and all_scores (N, 4) can be passed in when already computed.
-        """
-        n = boards_log2.shape[0]
-        if all_afterstates is None or all_scores is None:
-            all_afterstates, all_scores = compute_afterstates(
-                boards_log2, self.slide_table, self.score_table)
-        prior = action_prior(legal_masks, self.cfg)
-
-        if self.cfg.use_noisy_nets:
-            self.online_net.reset_noise()
-        v = self._value_quantiles(self.online_net, all_afterstates.reshape(n * 4, 4, 4))
-        q = all_action_rewards(all_scores, self.cfg) + self.cfg.gamma * v.mean(dim=1).reshape(n, 4)
-        greedy = (q + prior).argmax(dim=1)
-        if self.cfg.use_noisy_nets:
-            return greedy
+        self.acting_net.reset_noise()
+        v = self._value_quantiles(self.acting_net, afterstates)
+        q = rewards + cfg.gamma * v.mean(dim=1).reshape(n, 4)
+        greedy = (q + action_prior(legal_masks, cfg)).argmax(dim=1)
+        if cfg.use_noisy_nets:
+            return greedy.numpy()
 
         # ε-greedy: random legal move, DOWN only if forced, UP/RIGHT ×3
-        weights = (legal_masks > 0).float()
-        if self.cfg.block_down:
+        weights = legal_masks.clone()
+        if cfg.block_down:
             others = weights[:, [0, 1, 3]].sum(dim=1) > 0
             weights[:, 2] = torch.where(others, torch.zeros_like(weights[:, 2]), weights[:, 2])
         weights[:, :2] *= 3.0
         weights = weights / weights.sum(dim=1, keepdim=True).clamp(min=1e-8)
         random_moves = torch.multinomial(weights, 1).squeeze(1)
-        explore = torch.rand(n, device=boards_log2.device) < self.epsilon
-        return torch.where(explore, random_moves, greedy)
+        explore = torch.rand(n) < self.epsilon
+        return torch.where(explore, random_moves, greedy).numpy()
 
     def select_action(self, board: np.ndarray, depth: int = 0) -> int:
         """Noise-free greedy move for one raw board (replays, play.py)."""
         from policy import Policy
-        return Policy(self.online_net, self.cfg, self.device).select_action(board, depth=depth)
+        return Policy(self.acting_net, self.cfg, "cpu").select_action(board, depth=depth)
 
     # ── Storing transitions ──────────────────────────────────────
 
-    def store_batch(self, states, actions, rewards, next_states, dones, legal_masks):
+    def store_batch(self, afterstates, rewards, boards, dones):
         """
-        Store one step from every env.
+        Store one move from every game.
 
-        states, next_states : (N, 4, 4) int64 log2 boards
-        actions             : (N,) int64
-        rewards             : (N,) float — r(s_t, a_t) from rewards.merge_reward
-        dones               : (N,) bool — next_state has no legal move
-        legal_masks         : (N, 4) float — legal moves in next_state
+        afterstates : (N,) packed boards x_t the moves led to
+        rewards     : (N,) float — r(s_t, a_t) from rewards.merge_reward
+        boards      : (N,) packed boards s_{t+1} after the tile spawn
+        dones       : (N,) bool — s_{t+1} has no legal move
         """
-        for i in range(states.shape[0]):
-            for transition in self.nstep_accumulators[i].push(
-                    states[i], int(actions[i]), float(rewards[i]),
-                    next_states[i], bool(dones[i]), legal_masks[i]):
-                self.replay_buffer.push(*transition)
-            self.total_steps += 1
+        self.replay_buffer.push(*self.nstep.push(afterstates, rewards, boards, dones))
+        self.total_steps += len(afterstates)
 
     # ── Training step ────────────────────────────────────────────
 
+    def make_batch(self, indices, afterstates, returns, boot_boards, dones, weights) -> Batch:
+        """
+        Everything about a mini-batch that needs no network, computed on the CPU.
+
+        The target for V(x_t) is
+            R + γ^(n-1)·[r(s', a*) + γ·(net_target(x(s', a*)) + Φ(x(s', a*)))]
+        where a* is the move the playing rules would pick from s' = boot_boards,
+        ranked by the online net (Double DQN); the bracket is dropped when done.
+        """
+        cfg = self.cfg
+        batch = len(afterstates)
+        next_after, merge_scores = expand(boot_boards)
+        legal = torch.from_numpy(next_after != boot_boards[:, None]).float()
+        boards = torch.from_numpy(unpack(np.concatenate([afterstates, next_after.ravel()])))
+
+        potential = board_quality(boards, cfg)
+        next_value = (all_action_rewards(torch.from_numpy(merge_scores), cfg)
+                      + cfg.gamma * potential[batch:].reshape(batch, 4))
+        prior = action_prior(legal, cfg)
+        scale = cfg.gamma ** (cfg.n_step_returns - 1) * (1.0 - torch.as_tensor(dones, dtype=torch.float32))
+        returns = torch.as_tensor(returns, dtype=torch.float32)
+
+        # action_prior gives illegal moves −inf and a blocked DOWN −1e6.
+        candidates = np.flatnonzero(prior.numpy() > -5e5)
+        if len(candidates) == 0:  # every sample is a finished game
+            candidates = np.zeros(1, dtype=np.int64)
+        # The GPU prepares new kernels for every new batch size: round it up.
+        padding = np.full(-len(candidates) % 128, candidates[0])
+
+        numbers = torch.cat([
+            next_value + prior,
+            returns[:, None] + scale[:, None] * next_value,
+            (scale * cfg.gamma)[:, None],
+            potential[:batch, None],
+            torch.as_tensor(weights, dtype=torch.float32)[:, None],
+        ], dim=1)
+        return Batch(indices, boards, torch.from_numpy(np.concatenate([candidates, padding])), numbers)
+
+    def _sample_batch(self) -> Batch:
+        buf = self.replay_buffer
+        i, weights = buf.sample(self.cfg.batch_size, beta=self.per_beta)
+        return self.make_batch(i, buf.afterstates[i], buf.returns[i], buf.boot_boards[i],
+                               buf.dones[i], weights)
+
     @torch.no_grad()
-    def td_targets(self, returns, boot_states, dones, boot_masks) -> torch.Tensor:
+    def td_targets(self, batch: Batch) -> torch.Tensor:
+        """n-step targets (B, N) for V(x_t); the batch must be on the training device."""
+        numbers, candidates = batch.numbers, batch.candidates
+        size = len(numbers)
+        next_boards = batch.boards[size:]
+        rows = torch.arange(size, device=numbers.device)
+
+        values = self.online_net(encode_boards_gpu_log2(next_boards[candidates], self.cfg.num_channels))
+        q = torch.full((4 * size,), float("-inf"), device=numbers.device)
+        q[candidates] = (numbers[:, MOVE_SCORE].reshape(-1)[candidates]
+                         + self.cfg.gamma * values.mean(dim=1))
+        best = q.reshape(size, 4).argmax(dim=1)
+
+        chosen = next_boards[4 * rows + best]
+        quantiles = self.target_net(encode_boards_gpu_log2(chosen, self.cfg.num_channels))
+        return numbers[:, MOVE_TARGET][rows, best].unsqueeze(1) + numbers[:, BOOT_SCALE] * quantiles
+
+    def prepare_next_batch(self):
+        """Sample the next mini-batch now (useful while the GPU is still busy)."""
+        if self._next_batch is None:
+            self._next_batch = self._sample_batch()
+
+    def start_train_step(self, with_loss: bool = False):
         """
-        n-step targets (B, N) for V(x_t):  R + γ^(n-1)·[r(s', a*) + γ·V_target(x(s', a*))]
+        Hand the GPU one Double-DQN update of V and return without waiting.
 
-        a* is the move the playing rules would pick from s' = boot_states,
-        ranked by the online net (Double DQN); the bootstrap is dropped
-        where done is 1.
+        The loss itself is only read back every LOSS_EVERY steps, or when
+        with_loss is set. Call finish_train_step() before the next one.
         """
+        self.finish_train_step()
         cfg = self.cfg
-        batch = boot_states.shape[0]
-        rows = torch.arange(batch, device=boot_states.device)
-        all_boot, boot_scores = compute_afterstates(boot_states, self.slide_table, self.score_table)
-        boot_rewards = all_action_rewards(boot_scores, cfg)                          # (B, 4)
-        v_online = self._value_quantiles(self.online_net, all_boot.reshape(batch * 4, 4, 4))
-        q_online = boot_rewards + cfg.gamma * v_online.mean(dim=1).reshape(batch, 4)
-        best = (q_online + action_prior(boot_masks, cfg)).argmax(dim=1)
+        self.prepare_next_batch()
+        batch, self._next_batch = self._next_batch, None
+        on_device = Batch(batch.indices, *(t.to(self.device) for t in batch[1:]))
+        numbers = on_device.numbers
+        size = len(numbers)
 
-        v_target = self._value_quantiles(self.target_net, all_boot[rows, best])     # (B, N)
-        bootstrap = boot_rewards[rows, best].unsqueeze(1) + cfg.gamma * v_target
-        discount = cfg.gamma ** (cfg.n_step_returns - 1)
-        return returns.unsqueeze(1) + discount * bootstrap * (1.0 - dones).unsqueeze(1)
+        resample_noise(self._noisy_layers)
+        targets = self.td_targets(on_device)
+        encoded = encode_boards_gpu_log2(on_device.boards[:size], cfg.num_channels)
+        quantiles = self.online_net(encoded)
 
-    def train_step(self):
-        """One Double-DQN update of V on a prioritized mini-batch."""
-        cfg = self.cfg
-        (states, actions, returns, boot_states, dones, boot_masks,
-         is_weights, sample_indices) = self.replay_buffer.sample(cfg.batch_size, beta=self.per_beta)
-
-        dev = self.device
-        states = torch.from_numpy(states).to(dev)
-        boot_states = torch.from_numpy(boot_states).to(dev)
-        actions, returns, dones = actions.to(dev), returns.to(dev), dones.to(dev)
-        boot_masks, is_weights = boot_masks.to(dev), is_weights.to(dev)
-        batch = states.shape[0]
-
-        if cfg.use_noisy_nets:
-            self.online_net.reset_noise()
-            self.target_net.reset_noise()
-
-        # V(x_t) for x_t = afterstate(s_t, a_t)
-        all_cur, _ = compute_afterstates(states, self.slide_table, self.score_table)
-        cur_after = all_cur[torch.arange(batch, device=dev), actions]
-        current = self._value_quantiles(self.online_net, cur_after)          # (B, N)
-
-        targets = self.td_targets(returns, boot_states, dones, boot_masks)
-
-        if self.online_net.num_quantiles > 1:
-            per_sample, td_errors = quantile_huber_loss(current, targets, self.online_net.taus)
-        else:
-            per_sample = nn.functional.smooth_l1_loss(current, targets, reduction="none").squeeze(1)
-            td_errors = (current - targets).detach().squeeze(1)
-        loss = (is_weights * per_sample).mean()
-
-        self.optimizer.zero_grad()
-        if self.use_amp:
-            self.scaler.scale(loss).backward()
-            self.scaler.unscale_(self.optimizer)
-            nn.utils.clip_grad_norm_(self.online_net.parameters(), cfg.max_grad_norm)
-            self.scaler.step(self.optimizer)
-            self.scaler.update()
-        else:
-            loss.backward()
-            nn.utils.clip_grad_norm_(self.online_net.parameters(), cfg.max_grad_norm)
-            self.optimizer.step()
+        with torch.no_grad():
+            taus = self.online_net.taus if self.online_net.num_quantiles > 1 else None
+            grad, td_errors, loss = quantile_huber(
+                quantiles + numbers[:, POTENTIAL], targets, taus, numbers[:, WEIGHT])
+        flat_grad = self._online_flat.grad
+        flat_grad.zero_()
+        quantiles.backward(grad)
+        flat_grad.mul_((cfg.max_grad_norm / (flat_grad.norm() + 1e-6)).clamp(max=1.0))
+        self.optimizer.step()
         self.scheduler.step()
 
-        self.train_steps += 1
-        self._last_loss_tensor = loss.detach()
-        self.replay_buffer.update_priorities(sample_indices, td_errors.detach().abs().cpu().numpy())
-
         # Polyak update: target ← (1 − τ)·target + τ·online
-        for tp, op in zip(self.target_net.parameters(), self.online_net.parameters()):
-            tp.data.lerp_(op.data, cfg.tau)
+        self._target_flat.data.lerp_(self._online_flat.data, cfg.tau)
+
+        self.train_steps += 1
+        with_loss = with_loss or self.train_steps % LOSS_EVERY == 0
+        results = torch.cat([td_errors, loss[None]]) if with_loss else td_errors
+        self._running = (batch.indices, results.to("cpu", non_blocking=True), with_loss)
+
+    def finish_train_step(self) -> float | None:
+        """
+        Wait for the update in progress, if any; then update its replay
+        priorities and the acting net. Returns the loss when it was read back.
+        """
+        if self._running is None:
+            return None
+        indices, results, with_loss = self._running
+        self._running = None
+        if self.device.type == "mps":
+            torch.mps.synchronize()
+        elif self.device.type == "cuda":
+            torch.cuda.synchronize()
+        results = results.numpy()
+        self.replay_buffer.update_priorities(indices, results[:len(indices)])
+        self._refresh_acting_net()
+        if not with_loss:
+            return None
+        self.last_loss = float(results[-1])
+        return self.last_loss
+
+    def train_step(self) -> float:
+        """One complete update; returns its loss."""
+        self.start_train_step(with_loss=True)
+        return self.finish_train_step()
 
     # ── Save / Load ──────────────────────────────────────────────
 
     def save(self, path: str):
         """Weights, optimizer/scheduler state and the full config."""
+        self.finish_train_step()
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         torch.save({
             "online_net": self.online_net.state_dict(),
             "target_net": self.target_net.state_dict(),
             "optimizer": self.optimizer.state_dict(),
             "scheduler": self.scheduler.state_dict(),
-            "scaler": self.scaler.state_dict() if self.scaler is not None else None,
             "total_steps": self.total_steps,
             "train_steps": self.train_steps,
             "config": self.cfg.to_dict(),
@@ -520,11 +625,13 @@ class DQNAgent:
         if "config" not in ckpt:
             raise ValueError(f"{path} is a pre-fix (legacy) checkpoint; it can be evaluated "
                              "with evaluate.py but not resumed with the corrected TD target.")
+        if len(ckpt["optimizer"]["param_groups"][0]["params"]) != 1:
+            raise ValueError(f"{path} was saved by an older trainer whose optimizer state has another "
+                             "layout; it can be evaluated with evaluate.py but not resumed.")
         self.online_net.load_state_dict(ckpt["online_net"])
         self.target_net.load_state_dict(ckpt["target_net"])
         self.optimizer.load_state_dict(ckpt["optimizer"])
         self.scheduler.load_state_dict(ckpt["scheduler"])
-        if self.scaler is not None and ckpt.get("scaler") is not None:
-            self.scaler.load_state_dict(ckpt["scaler"])
         self.total_steps = ckpt["total_steps"]
         self.train_steps = ckpt["train_steps"]
+        self._refresh_acting_net()

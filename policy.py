@@ -9,7 +9,7 @@ One implementation, used everywhere a trained network picks a move:
 
 depth=0 scores each move from the network alone. depth=1 also averages over
 every possible tile spawn after the move and assumes the best reply, which
-costs a few hundred network evaluations per move (~20 ms on one CPU core)
+costs a few hundred network evaluations per move (~3 ms on one M1 Pro core)
 and plays much better.
 
 Two value formulations are supported (see Config.value_target):

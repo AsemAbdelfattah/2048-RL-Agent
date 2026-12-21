@@ -14,7 +14,7 @@ Measured with `evaluate.py` on seeded games with exploration noise off. The depl
 | Network only, no move rules | 500 | 8,491 ± 206 | 7,116 | 2% | 0% |
 | Network + rules + one-ply lookahead (depth 1, used by the web app) | 120 | 30,847 ± 1,455 | 32,530 | 70% | 16% |
 
-On the same 120 seeds, lookahead beat depth 0 by 12,545 ± 1,778 points per game and won 74% of the games. It costs about 20 ms per move on one CPU core.
+On the same 120 seeds, lookahead beat depth 0 by 12,545 ± 1,778 points per game and won 74% of the games. It costs about 3 ms per move on one M1 Pro CPU core.
 
 Training-time numbers (like the old "avg ~17,000, 2048 in 28% of games") include exploration noise and are not comparable to these.
 
@@ -57,7 +57,8 @@ On macOS, port 5000 is often taken by AirPlay; use `python web/app.py --port 505
 ```
 config.py        all hyperparameters (saved into every checkpoint and run)
 game.py          CPU game engine (Gym-style), seedable
-gpu_game.py      vectorized engine: 65,536-entry row lookup tables, all envs stepped at once
+fast_game.py     compiled engine used for training: one 64-bit integer per board (numba)
+gpu_game.py      tensor engine: 65,536-entry row lookup tables, used by policy.py
 rewards.py       move rewards, corner-strategy potential Φ, move-rule prior
 model.py         afterstate value CNN, NoisyLinear, one-hot encoding
 policy.py        greedy move selection (depth 0 / 1-ply lookahead) used by eval, replays, web
@@ -96,6 +97,18 @@ with a* chosen by the online network under the same rules (Double DQN). The loss
 **Corner strategy.** V(x) = net(x) + Φ(x), where Φ rewards a top row ordered left to right, the largest tile at the top-right corner, and the top row holding the largest tiles. Adding a fixed potential to the value is equivalent to potential-based reward shaping: it changes how fast good play is found, not which policy is optimal.
 
 **Lookahead (depth 1).** For each legal move, average over every possible spawn (each empty cell × {2 at 90%, 4 at 10%}) the value of the best reply, then add the move's own reward. Up to a few hundred network evaluations per move, batched into one forward pass.
+
+## Training speed
+
+Training runs at about 480 moves per second on an M1 Pro, against about 205 before (same settings, timed back to back on a throwaway network). The learning step was 81% of the time and the game engine 8%, so most of the gain comes from learning:
+
+- **Fewer GPU calls per update.** All weights live in one buffer, so clipping, Adam and the target update handle one tensor. The quantile-loss gradient is written out instead of traced by autograd. Rewards, Φ and move rules are worked out on the CPU, and moves the rules can never pick are not evaluated.
+- **Play on the CPU, learn on the GPU, at the same time.** On the CPU the network's convolutions are computed as matrix multiplies: same weights and outputs, 15–20× faster than PyTorch's `Conv2d` on an M1 Pro.
+- **Compiled engine.** `fast_game.py` plays about 2 million moves per second with the 16 games used in training, and 12 million with 4,096 games, on one core.
+
+One update from the same weights, batch and noise gives the same result as the old code up to float rounding; `tests/reference.py` keeps the old formulas and the tests compare against them. One thing does differ: moves are chosen, and replay batches drawn, while the previous update is still running, so they use weights and priorities that are one update old. Random numbers are also drawn differently, so a seed does not reproduce a run made with the old code.
+
+The remaining limit is the amount of learning per move: `batch_size / train_freq` = 32 samples. Changing it makes training much faster but may change how well the agent learns, so compare with `evaluate.py` first.
 
 ## What changed in v2
 
@@ -156,4 +169,4 @@ API: `POST /api/move {"board": 4×4}`, `POST /api/game/new`, `POST /api/game/mov
 
 ## Requirements
 
-Python 3.10+, PyTorch 2.1+, NumPy, Flask 3, waitress; tqdm and matplotlib for training and plots; pytest for tests. Training uses Apple Silicon (MPS) or CUDA when available; inference runs on CPU.
+Python 3.10+, PyTorch 2.1+, NumPy, Flask 3, waitress; numba, tqdm and matplotlib for training and plots; pytest for tests. The web app does not need numba. Training uses Apple Silicon (MPS) or CUDA when available; inference runs on CPU.

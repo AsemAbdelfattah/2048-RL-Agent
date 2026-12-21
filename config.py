@@ -119,7 +119,7 @@ class Config:
     move_bias_strength: float = 2.0       # value bonus for UP and RIGHT
 
     # ── Training Loop ────────────────────────────────────────────
-    num_envs: int = 16                # parallel GPU game environments
+    num_envs: int = 16                # games played side by side
     num_episodes: int = 12_500
     log_freq: int = 100               # print summary every N episodes
     save_freq: int = 500              # checkpoint + evaluation every N episodes

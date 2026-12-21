@@ -39,10 +39,10 @@ if torch.cuda.is_available():
 
 from agent import DQNAgent
 from config import Config
+from fast_game import FastGame2048, unpack
 from game import ACTION_NAMES, Game2048
-from gpu_game import VectorizedGame2048
 from replay import record_replay
-from rewards import merge_reward
+from rewards import merge_reward, to_raw
 
 
 TOP_N = 5              # number of best-game replays to keep
@@ -108,6 +108,11 @@ class TrainProfiler:
             pct = t / total * 100 if total > 0 else 0
             tqdm.write(f"  {name:<25} {t*1000:>10.1f} {avg:>10.3f} {pct:>6.1f}%")
         tqdm.write(f"{'─'*60}\n")
+
+
+def _raw_boards(packed: np.ndarray) -> np.ndarray:
+    """Packed boards → (N, 4, 4) raw tile values."""
+    return to_raw(unpack(packed).astype(np.int64))
 
 
 def _init_game_history(board):
@@ -387,8 +392,6 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
     print(f"Run directory: {run_path}")
     print(f"Random seed: {seed}")
 
-    torch.set_num_threads(max(1, (os.cpu_count() or 2) - 2))
-
     wandb = None
     if use_wandb:
         import wandb
@@ -397,7 +400,10 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
 
     agent = DQNAgent(cfg)
     device = agent.device
-    gpu_envs = VectorizedGame2048(n_envs, device)
+    # Choosing moves for a few dozen games is fastest on one or two threads;
+    # only learning on the CPU gains from more. This leaves most cores free.
+    torch.set_num_threads(2 if device.type != "cpu" else max(1, min(4, (os.cpu_count() or 2) - 2)))
+    game = FastGame2048(n_envs, seed)
 
     all_scores: list[float] = []
     all_max_tiles: list[int] = []
@@ -432,7 +438,7 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
         return
 
     print(f"\nTraining episodes {start_episode + 1} → {cfg.num_episodes} ({remaining} remaining)")
-    print(f"Device: {device} | parallel envs: {n_envs} | CPU threads: {torch.get_num_threads()}")
+    print(f"Learning on: {device} | parallel games: {n_envs} | CPU threads: {torch.get_num_threads()}")
     print(f"Value target: afterstate | rewards: {cfg.reward_mode}"
           + (f" ×{cfg.reward_scale:g}" if cfg.reward_mode == "linear" else "")
           + f" | γ={cfg.gamma} | n-step={cfg.n_step_returns}")
@@ -442,14 +448,11 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
           f"over {cfg.lr_total_steps:,} train steps")
     print("Ctrl+C to stop (checkpoint saved automatically)\n")
 
-    boards = gpu_envs.reset_all()
-    cached_results, cached_scores = gpu_envs._move_all_directions(boards)
-    legal_masks = (cached_results != boards.unsqueeze(1)).any(dim=3).any(dim=2).float()
-
     recording_active = False
     env_histories: list[list | None] = [None] * n_envs
     top_replays: list[tuple[int, int, dict]] = []
     last_train_step = agent.total_steps
+    min_replay = max(cfg.min_replay_size, cfg.batch_size)
     lr_floor_warned = False
 
     profiler = TrainProfiler(enabled=True, report_every=20_000)
@@ -458,53 +461,40 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
 
     try:
         while episode_count < cfg.num_episodes:
-            profiler.tick("action_select")
-            actions = agent.select_actions_gpu(boards, legal_masks, cached_results, cached_scores)
-            prev_boards = boards.clone()
-
-            profiler.tick("env_step")
-            boards, merge_scores, dones, legal_masks, cached_results, cached_scores = \
-                gpu_envs.step_with_cache(actions, cached_results, cached_scores)
-            step_rewards = merge_reward(merge_scores, actions == 0, cfg)
-
-            profiler.tick("cpu_transfer")
-            prev_cpu = prev_boards.cpu().numpy()
-            next_cpu = boards.cpu().numpy()
-            actions_cpu = actions.cpu().numpy()
-            merge_cpu = merge_scores.cpu().numpy()
-            rewards_cpu = step_rewards.cpu().numpy()
-            dones_cpu = dones.cpu().numpy()
-            masks_cpu = legal_masks.cpu().numpy()
+            # One move in every game. The GPU is still busy with the update
+            # started at the end of the previous iteration.
+            profiler.tick("play")
+            actions = agent.select_actions(game)
+            afterstates, merged, dones = game.step(actions)
+            rewards = merge_reward(torch.from_numpy(merged), torch.from_numpy(actions == 0), cfg).numpy()
 
             profiler.tick("store")
-            agent.store_batch(prev_cpu, actions_cpu, rewards_cpu, next_cpu, dones_cpu, masks_cpu)
+            agent.store_batch(afterstates, rewards, game.boards, dones)
 
             # Record moves of in-progress games for the top-N replays
-            # (the original loop only ever recorded the start and final boards)
             if recording_active:
-                live_scores = gpu_envs.scores.cpu().numpy()
+                raw_boards = _raw_boards(game.boards)
                 for idx in range(n_envs):
-                    if env_histories[idx] is not None and not dones_cpu[idx]:
-                        raw = np.where(next_cpu[idx] > 0, 1 << next_cpu[idx], 0).astype(int)
-                        _record_step(env_histories[idx], raw, int(actions_cpu[idx]),
-                                     float(merge_cpu[idx]), int(live_scores[idx]), int(raw.max()))
+                    if env_histories[idx] is not None and not dones[idx]:
+                        raw = raw_boards[idx]
+                        _record_step(env_histories[idx], raw, int(actions[idx]),
+                                     float(merged[idx]), int(game.scores[idx]), int(raw.max()))
 
             profiler.tick("episode_end")
-            if dones_cpu.any():
-                done_indices = np.where(dones_cpu)[0]
-                scores_cpu = gpu_envs.scores.cpu().numpy()
+            if dones.any():
+                done_indices = np.flatnonzero(dones)
+                final_boards = _raw_boards(game.boards[done_indices])
 
-                for idx in done_indices:
+                for idx, raw_board in zip(done_indices, final_boards):
                     if episode_count >= cfg.num_episodes:
                         break
-                    raw_board = np.where(next_cpu[idx] > 0, 1 << next_cpu[idx], 0).astype(int)
                     max_tile = int(raw_board.max())
-                    score = int(scores_cpu[idx])
+                    score = int(game.scores[idx])
                     episode_count += 1
 
                     if recording_active and env_histories[idx] is not None:
-                        _record_step(env_histories[idx], raw_board, int(actions_cpu[idx]),
-                                     float(merge_cpu[idx]), score, max_tile)
+                        _record_step(env_histories[idx], raw_board, int(actions[idx]),
+                                     float(merged[idx]), score, max_tile)
 
                     best_score = _handle_episode_end(
                         episode_count, score, max_tile, agent, cfg,
@@ -520,29 +510,21 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
                                             env_histories[idx], cfg)
                     pbar.update(1)
 
-                done_gpu = torch.from_numpy(done_indices.astype(np.int64)).to(device)
-                gpu_envs.reset_envs(done_gpu)
-                reset_results, reset_scores = gpu_envs._move_all_directions(gpu_envs.boards[done_gpu])
-                cached_results[done_gpu] = reset_results
-                cached_scores[done_gpu] = reset_scores
-                legal_masks[done_gpu] = (
-                    reset_results != gpu_envs.boards[done_gpu].unsqueeze(1)
-                ).any(dim=3).any(dim=2).float()
-                boards = gpu_envs.boards
-
+                game.reset(done_indices)
                 if recording_active:
-                    reset_cpu = gpu_envs.boards[done_gpu].cpu().numpy()
-                    for j, idx in enumerate(done_indices):
-                        raw = np.where(reset_cpu[j] > 0, 1 << reset_cpu[j], 0).astype(int)
+                    for idx, raw in zip(done_indices, _raw_boards(game.boards[done_indices])):
                         env_histories[idx] = _init_game_history(raw)
 
-            if len(agent.replay_buffer) >= max(cfg.min_replay_size, cfg.batch_size):
+            if len(agent.replay_buffer) >= min_replay:
                 while agent.total_steps - last_train_step >= cfg.train_freq:
-                    profiler.tick("train_step")
-                    agent.train_step()
-                    profiler.end()
-                    if agent.train_steps % 100 == 0:
-                        all_losses.append(agent.last_loss)
+                    profiler.tick("prepare_batch")
+                    agent.prepare_next_batch()
+                    profiler.tick("wait_for_update")
+                    loss = agent.finish_train_step()
+                    if loss is not None:
+                        all_losses.append(loss)
+                    profiler.tick("start_update")
+                    agent.start_train_step()
                     last_train_step += cfg.train_freq
                 if (not lr_floor_warned and cfg.lr_schedule in ("cosine", "polynomial", "exponential")
                         and agent.train_steps > cfg.lr_total_steps):
@@ -550,6 +532,7 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
                     tqdm.write(f"  ! LR reached its floor ({cfg.lr_end:.0e}) at train step "
                                f"{cfg.lr_total_steps:,}; raise lr_total_steps for longer runs")
 
+            profiler.end()
             profiler.step()
 
     except KeyboardInterrupt:

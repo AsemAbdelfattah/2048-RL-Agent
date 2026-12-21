@@ -96,19 +96,14 @@ class NoisyLinear(nn.Module):
         self.weight_sigma.data.fill_(sigma_val)
         self.bias_sigma.data.fill_(sigma_val)
 
-    @staticmethod
-    def _scale_noise(size: int) -> torch.Tensor:
-        """Factorized noise function: f(x) = sgn(x) · √|x|."""
-        x = torch.randn(size)
-        return x.sign() * x.abs().sqrt()
-
     def reset_noise(self):
         """Sample fresh factorized noise (call once per forward pass)."""
-        epsilon_in = self._scale_noise(self.in_features)
-        epsilon_out = self._scale_noise(self.out_features)
+        resample_noise([self])
+
+    def set_noise(self, epsilon_in: torch.Tensor, epsilon_out: torch.Tensor):
         # Outer product: (out, in) from two small vectors
-        self.weight_epsilon.copy_(epsilon_out.outer(epsilon_in))
-        self.bias_epsilon.copy_(epsilon_out)
+        self.weight_epsilon = epsilon_out.outer(epsilon_in)
+        self.bias_epsilon = epsilon_out
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self.training:
@@ -122,6 +117,21 @@ class NoisyLinear(nn.Module):
     def extra_repr(self) -> str:
         return (f"in_features={self.in_features}, out_features={self.out_features}, "
                 f"sigma_init={self.sigma_init}")
+
+
+def resample_noise(layers: list[NoisyLinear]):
+    """
+    Fresh factorized noise f(x) = sgn(x)·√|x| for all layers, drawn in one
+    call on the device they live on (one draw per layer costs several times
+    as much on a GPU).
+    """
+    if not layers:
+        return
+    sizes = [n for layer in layers for n in (layer.in_features, layer.out_features)]
+    x = torch.randn(sum(sizes), device=layers[0].weight_mu.device)
+    noise = (x.sign() * x.abs().sqrt()).split(sizes)
+    for layer, epsilon_in, epsilon_out in zip(layers, noise[::2], noise[1::2]):
+        layer.set_noise(epsilon_in, epsilon_out)
 
 
 # ── Afterstate value network ──────────────────────────────────────────
@@ -181,10 +191,30 @@ class DQN(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """(batch, 16, 4, 4) → (batch, N) quantiles, or (batch, 1) without QR."""
-        return self.value_stream(self.conv(x).flatten(start_dim=1))
+        features = self._conv_as_matmul(x) if x.device.type == "cpu" else self.conv(x)
+        return self.value_stream(features.flatten(start_dim=1))
+
+    def _conv_as_matmul(self, x: torch.Tensor) -> torch.Tensor:
+        """
+        self.conv(x) computed with matrix multiplies: same weights, same output.
+
+        A 2×2 convolution is one matrix multiply over all 2×2 patches. On an
+        M1 Pro CPU this is 15–20× faster than PyTorch's Conv2d; on the GPU
+        Conv2d is faster.
+        """
+        x = x.permute(0, 2, 3, 1)  # channels last
+        for conv, norm in zip(self.conv[0::3], self.conv[1::3]):
+            if conv.padding[0]:
+                x = F.pad(x, (0, 0, 1, 1, 1, 1))
+            patches = torch.cat([x[:, :-1, :-1], x[:, :-1, 1:], x[:, 1:, :-1], x[:, 1:, 1:]], dim=-1)
+            x = F.linear(patches, conv.weight.permute(0, 2, 3, 1).flatten(1), conv.bias)
+            x = F.layer_norm(x, x.shape[1:], norm.weight.permute(1, 2, 0),
+                             norm.bias.permute(1, 2, 0), norm.eps).relu()
+        return x.permute(0, 3, 1, 2)
+
+    def noisy_layers(self) -> list[NoisyLinear]:
+        return [m for m in self.modules() if isinstance(m, NoisyLinear)]
 
     def reset_noise(self):
         """Resample noise in all NoisyLinear layers."""
-        for module in self.modules():
-            if isinstance(module, NoisyLinear):
-                module.reset_noise()
+        resample_noise(self.noisy_layers())
