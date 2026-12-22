@@ -1,9 +1,14 @@
 import json
 
 import numpy as np
+import pytest
 
 import train as trainer
-from config import Config
+from agent import DQNAgent, ReplayBuffer
+from config import PRESETS, Config
+from evaluate import margin, play_games
+from fast_game import FastGame2048
+from policy import Policy
 
 
 def tiny_config(**overrides):
@@ -34,3 +39,81 @@ def test_loop_writes_a_run_and_resumes(tmp_path, monkeypatch):
     resumed = json.loads((run / "training_stats.json").read_text())
     assert len(resumed["scores"]) == 8 and resumed["scores"][:6] == stats["scores"]
     assert resumed["total_steps"] > stats["total_steps"]
+
+
+# ── The saved replay memory ──────────────────────────────────────────
+
+def filled_memory(moves, capacity=1000):
+    rng = np.random.default_rng(3)
+    memory = ReplayBuffer(capacity)
+    for start in range(0, moves, 100):
+        memory.push(rng.integers(0, 2**63, 100, dtype=np.uint64), rng.random(100),
+                    rng.integers(0, 2**63, 100, dtype=np.uint64), rng.random(100) < 0.1)
+        memory.update_priorities(rng.integers(0, len(memory), 50), rng.random(50) * 5)
+    return memory
+
+
+@pytest.mark.parametrize("moves", [300, 1000, 2700])  # part full, exactly full, overwritten
+def test_memory_survives_saving(tmp_path, moves):
+    memory, restored = filled_memory(moves), ReplayBuffer(1000)
+    memory.save(str(tmp_path / "memory.npz"))
+    restored.load(str(tmp_path / "memory.npz"))
+    assert [p.name for p in tmp_path.iterdir()] == ["memory.npz"]
+
+    for buffer in (memory, restored):  # both must go on in exactly the same way
+        np.random.seed(0)
+        buffer.push(np.arange(7, dtype=np.uint64), np.ones(7), np.arange(7, dtype=np.uint64), np.zeros(7))
+        buffer.sampled = buffer.sample(256)
+    assert len(memory) == len(restored) and memory.pos == restored.pos
+    for name in ("afterstates", "returns", "boot_boards", "dones"):
+        np.testing.assert_array_equal(getattr(memory, name), getattr(restored, name))
+    np.testing.assert_allclose(restored.tree.tree, memory.tree.tree)
+    for ours, theirs in zip(memory.sampled, restored.sampled):
+        np.testing.assert_allclose(ours, theirs)
+
+
+def test_memory_of_another_size_is_refused(tmp_path):
+    filled_memory(300).save(str(tmp_path / "memory.npz"))
+    with pytest.raises(ValueError):
+        ReplayBuffer(2000).load(str(tmp_path / "memory.npz"))
+
+
+def test_resuming_starts_with_the_memory_of_the_stopped_run(tmp_path, monkeypatch):
+    run, seen = tmp_path / "run", []
+    trainer.train(tiny_config(), run_dir=str(run))
+    stopped = np.load(run / "checkpoints" / "memory.npz")["afterstates"]
+
+    first_move = DQNAgent.select_actions
+    monkeypatch.setattr(DQNAgent, "select_actions", lambda self, game: (
+        seen.append(self.replay_buffer.afterstates[:len(self.replay_buffer)].copy()), first_move(self, game))[1])
+    trainer.train(tiny_config(num_episodes=7), run_dir=str(run), resume=True)
+    assert len(stopped) > 64
+    np.testing.assert_array_equal(seen[0], stopped)
+
+
+# ── The progress test ────────────────────────────────────────────────
+
+def test_games_played_at_once_are_whole_games_and_repeatable():
+    agent = DQNAgent(Config(**{**PRESETS["hint-free"], "device": "cpu", "num_envs": 1}))
+    policy = Policy.from_agent_net(agent.online_net, agent.cfg)
+    games = play_games(policy, 60, seed=4)
+    assert games == play_games(policy, 60, seed=4) != play_games(policy, 60, seed=5)
+    for g in games:
+        # the final total is at least the largest tile; every move and the two first tiles add 2 or 4
+        assert g["moves"] > 10 and g["max_tile"] <= 4 * (g["moves"] + 2) and g["score"] > g["max_tile"]
+
+
+def test_evaluation_does_not_repeat_the_training_luck():
+    cfg = Config(**{**PRESETS["hint-free"], "device": "cpu", "num_envs": 1, "eval_games": 3})
+    agent, after = DQNAgent(cfg), []
+    for _ in range(2):
+        trainer._run_eval(agent, cfg, 1)
+        game = FastGame2048.__new__(FastGame2048)
+        game.boards, game.scores = np.zeros(50, dtype=np.uint64), np.zeros(50, dtype=np.int64)
+        game.reset(np.arange(50))  # new games without reseeding, as in the training loop
+        after.append(game.boards)
+    assert not np.array_equal(*after)
+
+
+def test_margin_of_a_rate():
+    assert margin(0.4, 30) == pytest.approx(0.175, abs=0.001) and margin(0.4, 500) == pytest.approx(0.043, abs=0.001)

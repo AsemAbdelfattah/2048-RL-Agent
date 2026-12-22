@@ -22,14 +22,10 @@ class Config:
     # "legacy":     the formulation the v1–v10 runs used, where V(x) also
     #               absorbed the reward of the move that produced x. Only
     #               supported for inference on old checkpoints.
-    # "tile_chances": the hint-free version. The network predicts the chance
-    #               of ever reaching each tile, plus the points still to come
-    #               (see tile_chances.py and PRESETS below).
+    # "board_total": the hint-free version. The network predicts how big the sum
+    #               of all tiles will get before the game ends; no rewards
+    #               (see board_total.py and PRESETS below).
     value_target: str = "afterstate"
-    learn_tiles: bool = True       # "tile_chances" only: False = points alone, for comparison
-    # "tile_chances" only: what 1/reward_scale points add to a move's score,
-    # where reaching one more tile size adds 1. Points alone need no share.
-    points_share: float = 1.0
 
     # ── Neural Network ───────────────────────────────────────────
     # Number of one-hot channels: empty (0) + tiles 2^1 … 2^15
@@ -86,7 +82,8 @@ class Config:
     per_beta_steps: int = 400_000     # env steps over which beta anneals to 1.0
 
     # ── Exploration ──────────────────────────────────────────────
-    # ε-greedy is only used when use_noisy_nets=False.
+    # ε-greedy is only used when use_noisy_nets=False. Moves before the first
+    # update are then always random: a new network has no opinion yet.
     epsilon_start: float = 1.0
     epsilon_end: float = 0.01
     epsilon_decay_steps: int = 1_500_000
@@ -132,7 +129,9 @@ class Config:
     log_freq: int = 100               # print summary every N episodes
     save_freq: int = 500              # checkpoint + evaluation every N episodes
     replay_freq: int = 1_000          # record a replay every N episodes
-    eval_games: int = 30              # noise-free evaluation games per checkpoint (0 = off)
+    # Noise-free evaluation games per checkpoint (0 = off). A rate measured on
+    # 500 games is good to about ±4 points; on 30 games it was ±18.
+    eval_games: int = 500
 
     # ── Paths (relative to the run directory) ────────────────────
     checkpoint_dir: str = "checkpoints"
@@ -147,18 +146,15 @@ class Config:
 
     def check(self):
         """Raise ValueError for settings that contradict each other."""
-        if self.value_target not in ("afterstate", "legacy", "tile_chances"):
+        if self.value_target not in ("afterstate", "legacy", "board_total"):
             raise ValueError(f"unknown value_target {self.value_target!r}")
-        if self.value_target != "tile_chances":
-            if self.points_share != 1.0 or not self.learn_tiles:
-                raise ValueError("points_share and learn_tiles need value_target='tile_chances'")
+        if self.value_target != "board_total":
             return
         if self.hints():
-            raise ValueError(f"value_target='tile_chances' is hint-free; switch off {', '.join(self.hints())}")
-        if self.gamma != 1.0 or self.reward_mode != "linear":
-            raise ValueError("value_target='tile_chances' needs gamma=1 and reward_mode='linear'")
-        if not self.learn_tiles and not self.points_share:
-            raise ValueError("nothing to learn: learn_tiles is off and points_share is 0")
+            raise ValueError(f"value_target='board_total' is hint-free; switch off {', '.join(self.hints())}")
+        if self.gamma != 1.0 or self.reward_mode != "linear" or self.reward_scale:
+            raise ValueError("value_target='board_total' has no rewards and no discount: "
+                             "set gamma=1, reward_mode='linear' and reward_scale=0")
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -173,32 +169,37 @@ class Config:
         return cls(**kwargs)
 
 
-# The hint-free version: no preferred corner, direction or move, no discount.
+# The hint-free version: no preferred corner, direction or move, no rewards, no
+# discount, and no random moves or noise once learning has started. The new
+# tiles are random enough to show the agent plenty of different boards.
 # Learning settings (batch size, replay, learning rate, …) stay at their
 # defaults. Runs are limited by moves, not games, because a better player
-# plays longer games: 12M moves is the length of the v10 run.
+# plays longer games.
 _HINT_FREE = {
-    "value_target": "tile_chances",
+    "value_target": "board_total",
     "gamma": 1.0,
     "reward_mode": "linear",
-    "reward_scale": 1 / 1000,   # count points in thousands
-    "points_share": 1 / 20,     # 20,000 points are worth as much as one more tile size
+    "reward_scale": 0.0,
     "merge_up_bonus": 0.0,
     "shape_order_weight": 0.0,
     "shape_corner_weight": 0.0,
     "shape_dominance_weight": 0.0,
     "block_down": False,
     "move_bias_strength": 0.0,
+    "use_noisy_nets": False,
+    "fc_dropout": 0.0,
+    "epsilon_start": 0.0,
+    "epsilon_end": 0.0,
     "num_episodes": 1_000_000,
-    "max_moves": 12_000_000,
+    "max_moves": 24_000_000,        # twice the v10 run; extend with --resume --moves
+    "lr_total_steps": 3_000_000,    # max_moves / train_freq
 }
 
-# python train.py --preset <name>. The last two are for comparison: the same
-# network and learning settings with one half of the score left out.
+# python train.py --preset <name>. The second is for comparison: the same
+# network and learning settings, but scored by the game's points.
 PRESETS = {
     "hint-free": _HINT_FREE,
-    "hint-free-tiles-only": {**_HINT_FREE, "points_share": 0.0},
-    "hint-free-points-only": {**_HINT_FREE, "learn_tiles": False, "points_share": 1.0},
+    "hint-free-points": {**_HINT_FREE, "value_target": "afterstate", "reward_scale": 1 / 1000},
 }
 
 

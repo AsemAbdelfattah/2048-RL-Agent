@@ -108,6 +108,11 @@ def _seed(seed):
     np.random.seed(seed)  # numba keeps its own generator, separate from NumPy's
 
 
+def reseed(seed: int):
+    """Restart the tile spawns. All FastGame2048 objects share one generator."""
+    _seed(seed % 2**32)
+
+
 @njit(cache=True)
 def _spawn(x):
     """Put a 2 (90%) or a 4 (10%) in a uniformly random empty cell."""
@@ -153,7 +158,7 @@ class FastGame2048:
     """
 
     def __init__(self, num_envs: int, seed: int = 0):
-        _seed(seed % 2**32)
+        reseed(seed)
         self.boards = np.zeros(num_envs, dtype=np.uint64)
         self.scores = np.zeros(num_envs, dtype=np.int64)
         self.reset(np.arange(num_envs))

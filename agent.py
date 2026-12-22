@@ -21,8 +21,8 @@ V(x) = net(x) + Φ(x), where Φ is the corner-strategy potential from
 rewards.py. Adding a fixed potential to the value is equivalent to
 potential-based reward shaping.
 
-With value_target="tile_chances" the network instead predicts the chance of
-ever reaching each tile, and there are no rules and no Φ: see tile_chances.py.
+With value_target="board_total" the network instead predicts how big the sum of
+all tiles will get, and there are no rewards, rules or Φ: see board_total.py.
 Everything below is shared by both versions.
 
 Other components: Double DQN (online net picks the bootstrap move, target
@@ -39,6 +39,7 @@ weights that are one update old.
 """
 
 import math
+import os
 from pathlib import Path
 from typing import NamedTuple
 
@@ -48,7 +49,7 @@ import torch.nn as nn
 from numba import njit
 from torch.optim.lr_scheduler import LambdaLR
 
-import tile_chances
+import board_total
 from config import Config
 from fast_game import FastGame2048, expand, unpack
 from model import DQN, encode_boards_gpu_log2, resample_noise
@@ -167,6 +168,31 @@ class ReplayBuffer:
 
     def __len__(self) -> int:
         return self.size
+
+    # Saved next to the checkpoints so that a resumed run goes on learning from
+    # the same moves, instead of from a few thousand opening moves of new games.
+
+    def save(self, path: str):
+        """Write the stored transitions and their priorities to one .npz file."""
+        first_leaf = self.tree.capacity - 1
+        unfinished = f"{path}.tmp.npz"
+        np.savez(unfinished, capacity=self.capacity, pos=self.pos, max_priority=self._max_priority,
+                 afterstates=self.afterstates[:self.size], boot_boards=self.boot_boards[:self.size],
+                 returns=self.returns[:self.size], dones=self.dones[:self.size],
+                 priorities=self.tree.tree[first_leaf:first_leaf + self.size])
+        os.replace(unfinished, path)  # never leave half a file behind
+
+    def load(self, path: str):
+        """Replace the contents by those of a file written by save()."""
+        with np.load(path) as saved:
+            if saved["capacity"] != self.capacity:
+                raise ValueError(f"{path} holds a memory for {saved['capacity']:,} moves, not {self.capacity:,}")
+            self.size = len(saved["afterstates"])
+            for name in ("afterstates", "boot_boards", "returns", "dones"):
+                getattr(self, name)[:self.size] = saved[name]
+            self.pos, self._max_priority = int(saved["pos"]), float(saved["max_priority"])
+            self.tree = SumTree(self.capacity)
+            self.tree.batch_update(np.arange(self.size), saved["priorities"])
 
 
 # ── N-step returns ───────────────────────────────────────────────────
@@ -359,7 +385,7 @@ class DQNAgent:
         self.cfg.check()
         if self.cfg.value_target == "legacy":
             raise ValueError("value_target='legacy' exists to evaluate old checkpoints, not to train.")
-        self.predicts_tiles = self.cfg.value_target == "tile_chances"
+        self.predicts_total = self.cfg.value_target == "board_total"
 
         if self.cfg.device == "auto":
             if torch.backends.mps.is_available():
@@ -402,9 +428,11 @@ class DQNAgent:
 
     @property
     def epsilon(self) -> float:
-        """ε for ε-greedy; 0 when NoisyNets handles exploration."""
+        """ε for ε-greedy; 0 when NoisyNets handles exploration, 1 before the first update."""
         if self.cfg.use_noisy_nets:
             return 0.0
+        if self.train_steps == 0:
+            return 1.0
         progress = min(1.0, self.total_steps / self.cfg.epsilon_decay_steps)
         return self.cfg.epsilon_start + progress * (self.cfg.epsilon_end - self.cfg.epsilon_start)
 
@@ -421,8 +449,8 @@ class DQNAgent:
 
     def _network_score(self, outputs: torch.Tensor, afterstates_log2: torch.Tensor) -> torch.Tensor:
         """The network's part of a move's score, (B,), from its outputs for the afterstates."""
-        if self.predicts_tiles:
-            return tile_chances.score(outputs, afterstates_log2, self.cfg)
+        if self.predicts_total:
+            return board_total.score(outputs, afterstates_log2)
         return self.cfg.gamma * outputs.mean(dim=1)
 
     # ── Acting (training) ────────────────────────────────────────
@@ -437,14 +465,14 @@ class DQNAgent:
         n = len(game.boards)
         legal_masks = torch.from_numpy(game.legal).float()
         afterstates = torch.from_numpy(unpack(game.afterstates))
-        rewards = cfg.points_share * all_action_rewards(torch.from_numpy(game.merge_scores), cfg)
+        rewards = all_action_rewards(torch.from_numpy(game.merge_scores), cfg)
 
         self.acting_net.reset_noise()
         outputs = self.acting_net(encode_boards_gpu_log2(afterstates, cfg.num_channels))
         scores = self._network_score(outputs, afterstates) + cfg.gamma * board_quality(afterstates, cfg)
         q = rewards + scores.reshape(n, 4)
         greedy = (q + action_prior(legal_masks, cfg)).argmax(dim=1)
-        if cfg.use_noisy_nets:
+        if self.epsilon == 0:
             return greedy.numpy()
 
         # ε-greedy: random legal move; with the move rules on, DOWN only if
@@ -511,7 +539,7 @@ class DQNAgent:
         padding = np.full(-len(candidates) % 128, candidates[0])
 
         numbers = torch.cat([
-            cfg.points_share * rewards + next_potential + prior,
+            rewards + next_potential + prior,
             returns[:, None] + scale[:, None] * (rewards + next_potential),
             (scale * cfg.gamma)[:, None],
             potential[:batch, None],
@@ -543,10 +571,10 @@ class DQNAgent:
         chosen = next_boards[4 * rows + best]
         outputs = self.target_net(encode_boards_gpu_log2(chosen, self.cfg.num_channels))
         base, scale = numbers[:, MOVE_TARGET][rows, best], numbers[:, BOOT_SCALE]
-        if self.predicts_tiles:
+        if self.predicts_total:
             # A finished game has no moves, so `chosen` is its final board; and
             # nothing is discounted, so scale is 1 or, when done, 0.
-            return tile_chances.targets(outputs, chosen, base, scale[:, 0])
+            return board_total.targets(outputs, chosen, scale[:, 0])
         return base.unsqueeze(1) + scale * outputs
 
     def prepare_next_batch(self):
@@ -575,9 +603,8 @@ class DQNAgent:
         outputs = self.online_net(encode_boards_gpu_log2(afterstates, cfg.num_channels))
 
         with torch.no_grad():
-            if self.predicts_tiles:
-                grad, td_errors, loss = tile_chances.loss(
-                    outputs, targets, afterstates, numbers[:, WEIGHT], cfg)
+            if self.predicts_total:
+                grad, td_errors, loss = board_total.loss(outputs, targets, afterstates, numbers[:, WEIGHT])
             else:
                 taus = self.online_net.taus if self.online_net.num_quantiles > 1 else None
                 grad, td_errors, loss = quantile_huber(

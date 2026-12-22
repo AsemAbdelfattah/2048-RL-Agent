@@ -14,7 +14,7 @@ and plays much better.
 
 Three value formulations are supported (see Config.value_target):
   • "afterstate": Q(s,a) = r(s,a) + γ·V(x(s,a))
-  • "tile_chances": Q(s,a) = Σ_k chance of tile 2^k + a share of all points to come
+  • "board_total": Q(s,a) = expected final sum of all tiles
   • "legacy":     Q(s,a) = V(x(s,a))  — the v1–v10 checkpoints
 """
 
@@ -23,7 +23,7 @@ from copy import deepcopy
 import numpy as np
 import torch
 
-import tile_chances
+import board_total
 from config import Config, legacy_config
 from gpu_game import _SCORE_TABLE_NP, _SLIDE_TABLE_NP, compute_afterstates
 from model import DQN, encode_boards_gpu_log2
@@ -89,8 +89,8 @@ class Policy:
         if afterstates_log2.shape[0] == 0:
             return torch.zeros(0, device=self.device)
         out = self._outputs(afterstates_log2)
-        if self.cfg.value_target == "tile_chances":
-            return tile_chances.score(out, afterstates_log2, self.cfg)
+        if self.cfg.value_target == "board_total":
+            return board_total.score(out, afterstates_log2)
         v = out.float().mean(dim=1)
         if self.cfg.value_target == "afterstate":
             v = v + board_quality(afterstates_log2, self.cfg)
@@ -98,8 +98,8 @@ class Policy:
 
     def _final_values(self, boards_log2: torch.Tensor) -> torch.Tensor:
         """Value of (N, 4, 4) boards with no legal move → (N,)."""
-        if self.cfg.value_target == "tile_chances":
-            return tile_chances.final_score(boards_log2, self.cfg)
+        if self.cfg.value_target == "board_total":
+            return board_total.final_score(boards_log2)
         return torch.zeros(boards_log2.shape[0], device=self.device)
 
     def _expand(self, boards_log2: torch.Tensor):
@@ -120,7 +120,7 @@ class Policy:
         if self.cfg.value_target == "legacy":
             q = v
         else:
-            q = self.cfg.points_share * all_action_rewards(scores, self.cfg) + self.cfg.gamma * v
+            q = all_action_rewards(scores, self.cfg) + self.cfg.gamma * v
         return torch.where(legal, q, torch.full_like(q, float("-inf")))
 
     @torch.no_grad()
@@ -166,6 +166,11 @@ class Policy:
             raise ValueError("depth must be 0 or 1")
         return {a: s for a, s in enumerate(scores.tolist()) if s > -1e5}  # drops illegal moves and a blocked DOWN
 
+    def best_moves(self, boards_log2: np.ndarray) -> np.ndarray:
+        """select_action without lookahead for (N, 4, 4) log2 boards that all have a legal move → (N,)."""
+        boards = torch.from_numpy(boards_log2.astype(np.int64)).to(self.device)
+        return self._depth0_scores(boards).argmax(dim=1).cpu().numpy()
+
     def _depth0_scores(self, boards_log2: torch.Tensor) -> torch.Tensor:
         _, _, legal = self._expand(boards_log2)
         return self.move_values(boards_log2) + action_prior(legal.float(), self.cfg)
@@ -205,7 +210,7 @@ class Policy:
 
         expected = torch.zeros(4, device=self.device).index_add_(0, owner_t, probs_t * reply)
         if cfg.value_target != "legacy":
-            q = cfg.points_share * all_action_rewards(scores.unsqueeze(0), cfg)[0] + cfg.gamma * expected
+            q = all_action_rewards(scores.unsqueeze(0), cfg)[0] + cfg.gamma * expected
         else:
             # Legacy values include the reward of the move that produced them,
             # so the step reward here is the one those runs trained on:

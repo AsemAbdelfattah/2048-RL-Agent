@@ -4,14 +4,15 @@ Training loop for the 2048 afterstate agent.
 Run:  python train.py                              # new run in runs/<timestamp>/
       python train.py --run-dir runs/v11           # named run
       python train.py --run-dir runs/v11 --resume  # continue the latest checkpoint
-      python train.py --run-dir runs/v11 --preset hint-free  # no strategy hints (tile_chances.py)
+      python train.py --run-dir runs/v11 --preset hint-free  # no strategy hints (board_total.py)
       python train.py --episodes 500 --wandb       # override length, log to Weights & Biases
 
 Stop:  Ctrl+C (saves a checkpoint before exiting)
 
 Each run directory gets:
     config.json          the exact Config used
-    checkpoints/         dqn_ep<N>.pt every save_freq episodes, dqn_final.pt at the end
+    checkpoints/         dqn_ep<N>.pt every save_freq episodes, dqn_final.pt at the end;
+                         memory.npz holds the latest replay memory, for --resume
     training_stats.json  per-episode scores/tiles, losses, and evaluation results
     replays/             milestone and top-5 replays for the web viewer
 
@@ -40,12 +41,13 @@ if torch.cuda.is_available():
 
 from agent import DQNAgent
 from config import PRESETS, Config
-from fast_game import FastGame2048, unpack
+from fast_game import FastGame2048, reseed, unpack
 from game import ACTION_NAMES, Game2048
 from replay import record_replay
 from rewards import merge_reward, to_raw
 
 
+MEMORY_FILE = "memory.npz"  # in the checkpoint directory
 TOP_N = 5              # number of best-game replays to keep
 TOP_MIN_SCORE = 40_000  # only start tracking once a game reaches this score
 
@@ -236,13 +238,29 @@ def _find_latest_checkpoint(checkpoint_dir: str) -> str | None:
     return os.path.join(checkpoint_dir, pts[-1])
 
 
+def _save_checkpoint(agent, cfg, name) -> str:
+    """Save the networks under this name, and the replay memory over the previous one."""
+    path = f"{cfg.checkpoint_dir}/{name}.pt"
+    agent.save(path)
+    agent.replay_buffer.save(f"{cfg.checkpoint_dir}/{MEMORY_FILE}")
+    return path
+
+
 def _run_eval(agent, cfg, episode):
-    """Noise-free evaluation of the current online net on seeded CPU games."""
-    from evaluate import play_game, summarize
+    """Noise-free evaluation of the current online net on cfg.eval_games games at once."""
+    from evaluate import play_games, summarize
     from policy import Policy
+    # On the CPU: fewer games are left with every move, and the GPU prepares new
+    # kernels for each batch size, which made this take many times longer.
     policy = Policy.from_agent_net(agent.online_net, cfg, device="cpu")
-    results = [play_game(policy, seed=10_000 + i) for i in range(cfg.eval_games)]
-    summary = summarize(results)
+    threads = torch.get_num_threads()
+    torch.set_num_threads(max(threads, min(4, (os.cpu_count() or 2) - 2)))
+    try:
+        summary = summarize(play_games(policy, cfg.eval_games, seed=10_000))
+    finally:
+        torch.set_num_threads(threads)
+    # Without this, training would see the same tile spawns after every evaluation
+    reseed(np.random.randint(2**32))
     summary["episode"] = episode
     return summary
 
@@ -321,16 +339,15 @@ def _handle_episode_end(
 
     # ── Periodic checkpoint ──────────────────────────────────
     if episode % cfg.save_freq == 0:
-        ckpt_path = f"{cfg.checkpoint_dir}/dqn_ep{episode}.pt"
-        agent.save(ckpt_path)
+        ckpt_path = _save_checkpoint(agent, cfg, f"dqn_ep{episode}")
         if cfg.eval_games > 0:
+            from evaluate import margin
             ev = _run_eval(agent, cfg, episode)
             evals.append(ev)
-            tqdm.write(
-                f"  → Eval ({ev['games']} games, no noise): mean {ev['mean_score']:.0f} "
-                f"± {ev['sem']:.0f} | median {ev['median_score']:.0f} | "
-                f"≥1024 {ev['rates']['1024']:.0%} | ≥2048 {ev['rates']['2048']:.0%} | ≥4096 {ev['rates']['4096']:.0%}"
-            )
+            rates = " | ".join(f"≥{tile} {100 * ev['rates'][tile]:.0f}% ±{100 * margin(ev['rates'][tile], ev['games']):.0f}"
+                               for tile in ("1024", "2048", "4096"))
+            tqdm.write(f"  → Eval ({ev['games']} games, no noise): mean {ev['mean_score']:.0f} "
+                       f"± {ev['sem']:.0f} | median {ev['median_score']:.0f} | {rates}")
             if wandb is not None:
                 wandb.log({"eval_mean_score": ev["mean_score"],
                            "eval_rate_ge_2048": ev["rates"]["2048"]}, step=episode)
@@ -364,7 +381,9 @@ def _prepare_run_dir(cfg: Config, run_dir: Path, resume: bool) -> Config:
         saved = Config.from_dict(json.loads(config_path.read_text()))
         saved.num_episodes = cfg.num_episodes  # allow extending a run
         saved.max_moves = cfg.max_moves
+        saved.lr_total_steps = cfg.lr_total_steps
         cfg = saved
+        config_path.write_text(json.dumps(cfg.to_dict(), indent=2))  # the next --resume needs them too
     else:
         if (run_dir / "checkpoints").exists() and any((run_dir / "checkpoints").iterdir()):
             raise SystemExit(f"{run_dir} already has checkpoints; use --resume or another --run-dir")
@@ -423,6 +442,12 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
             raise SystemExit(f"--resume: no checkpoint in {cfg.checkpoint_dir}")
         agent.load(ckpt_path)
         print(f"Resumed from {ckpt_path} (env step {agent.total_steps}, train step {agent.train_steps})")
+        memory_path = Path(cfg.checkpoint_dir) / MEMORY_FILE
+        if memory_path.exists():
+            agent.replay_buffer.load(str(memory_path))
+            print(f"Replay memory restored: {len(agent.replay_buffer):,} moves")
+        else:
+            print(f"No {MEMORY_FILE} saved with this run: starting with an empty replay memory")
         if os.path.exists(cfg.stats_path):
             with open(cfg.stats_path) as f:
                 prev = json.load(f)
@@ -449,12 +474,16 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
         print(f"\nTraining episodes {start_episode + 1} → {cfg.num_episodes} ({remaining} remaining)")
     print(f"Learning on: {device} | parallel games: {n_envs} | CPU threads: {torch.get_num_threads()}")
     print(f"Value target: {cfg.value_target} | strategy hints: {', '.join(cfg.hints()) or 'none'}")
-    print(f"Rewards: {cfg.reward_mode}"
-          + (f" ×{cfg.reward_scale:g}" if cfg.reward_mode == "linear" else "")
-          + (f" (share {cfg.points_share:g})" if cfg.value_target == "tile_chances" else "")
-          + f" | γ={cfg.gamma} | n-step={cfg.n_step_returns}")
-    print("Exploration: " + (f"NoisyNets (σ={cfg.noisy_sigma})" if cfg.use_noisy_nets
-                             else f"ε {cfg.epsilon_start} → {cfg.epsilon_end} over {cfg.epsilon_decay_steps:,} steps"))
+    rewards = cfg.reward_mode + (f" ×{cfg.reward_scale:g}" if cfg.reward_mode == "linear" else "")
+    print(f"Rewards: {'none' if cfg.value_target == 'board_total' else rewards}"
+          f" | γ={cfg.gamma} | n-step={cfg.n_step_returns}")
+    if cfg.use_noisy_nets:
+        exploration = f"NoisyNets (σ={cfg.noisy_sigma})"
+    elif cfg.epsilon_start or cfg.epsilon_end:
+        exploration = f"ε {cfg.epsilon_start} → {cfg.epsilon_end} over {cfg.epsilon_decay_steps:,} steps"
+    else:
+        exploration = "none once learning starts"
+    print(f"Exploration: {exploration}")
     print(f"LR schedule: {cfg.lr_schedule}, {cfg.learning_rate:.0e} → {cfg.lr_end:.0e} "
           f"over {cfg.lr_total_steps:,} train steps")
     print("Ctrl+C to stop (checkpoint saved automatically)\n")
@@ -555,8 +584,7 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
     except KeyboardInterrupt:
         current_ep = episode_count
         print(f"\n\nCtrl+C at episode {current_ep} — saving before exit…")
-        ckpt_path = f"{cfg.checkpoint_dir}/dqn_ep{current_ep}.pt"
-        agent.save(ckpt_path)
+        ckpt_path = _save_checkpoint(agent, cfg, f"dqn_ep{current_ep}")
         _save_stats(cfg, all_scores, all_max_tiles, all_losses, all_epsilons,
                     agent, start_time, start_episode, evals)
         print(f"  → Saved {ckpt_path} and {cfg.stats_path}")
@@ -567,7 +595,7 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
         return
 
     pbar.close()
-    agent.save(f"{cfg.checkpoint_dir}/dqn_final.pt")
+    _save_checkpoint(agent, cfg, "dqn_final")
     _save_stats(cfg, all_scores, all_max_tiles, all_losses, all_epsilons,
                 agent, start_time, start_episode, evals)
 
@@ -587,8 +615,8 @@ if __name__ == "__main__":
     parser.add_argument("--resume", action="store_true", help="continue the latest checkpoint in --run-dir")
     parser.add_argument("--preset", choices=PRESETS, help="named settings from config.py for a new run")
     parser.add_argument("--episodes", type=int, help="override Config.num_episodes")
-    parser.add_argument("--moves", type=int, help="override Config.max_moves (a new run's learning rate "
-                                                  "then decays over this many moves)")
+    parser.add_argument("--moves", type=int, help="override Config.max_moves; the learning rate then decays "
+                                                  "over this many moves, also when extending a run")
     parser.add_argument("--seed", type=int, help="override Config.seed")
     parser.add_argument("--device", help="override Config.device (cpu, mps, cuda)")
     parser.add_argument("--wandb", action="store_true", help="log to Weights & Biases")
@@ -606,8 +634,7 @@ if __name__ == "__main__":
         cfg.num_episodes = args.episodes
     if args.moves:
         cfg.max_moves = args.moves
-        if not args.resume:
-            cfg.lr_total_steps = max(1, args.moves // cfg.train_freq)
+        cfg.lr_total_steps = max(1, args.moves // cfg.train_freq)
     if args.seed is not None:
         cfg.seed = args.seed
     if args.device:
