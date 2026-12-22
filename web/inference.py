@@ -27,3 +27,7 @@ class InferenceAgent:
     def select_action(self, board: np.ndarray) -> int:
         """Best move for a raw 4×4 board, or -1 if no move is legal."""
         return self.policy.select_action(board, depth=self.depth)
+
+    def explain(self, board: np.ndarray) -> dict:
+        """The network's prediction for each move, for the charts (see Policy.explain)."""
+        return self.policy.explain(board)

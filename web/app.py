@@ -67,6 +67,12 @@ def require_agent() -> InferenceAgent:
     return agent
 
 
+# gunicorn (the Replit deployment) imports this module instead of calling main().
+# Loading here lets its --preload option share one model between the workers.
+if os.environ.get("SERVER_SOFTWARE", "").startswith("gunicorn"):
+    get_agent()
+
+
 # ── Input validation ──────────────────────────────────────────
 
 def json_body() -> dict:
@@ -143,7 +149,8 @@ def ai_move():
     if not legal:
         return jsonify({"action": -1, "action_name": "Game Over", "legal": []})
     action = agent.select_action(board)
-    return jsonify({"action": action, "action_name": ACTION_NAMES[action], "legal": legal})
+    return jsonify({"action": action, "action_name": ACTION_NAMES[action], "legal": legal,
+                    **agent.explain(board)})
 
 
 @app.route("/api/game/new", methods=["POST"])
@@ -163,6 +170,15 @@ def game_move():
     if result is None:
         raise BadRequest("Illegal move or game over")
     return jsonify(result)
+
+
+@app.route("/api/game/ai-move", methods=["POST"])
+def ai_game_move():
+    """Play only the AI's side, for clients that run the human board themselves."""
+    session = _sessions.get(json_body().get("session_id"))
+    if session is None:
+        raise NotFound("Game not found or expired — start a new game")
+    return jsonify(session.process_ai_move())
 
 
 @app.route("/api/training-history")
@@ -189,7 +205,8 @@ def main():
     parser.add_argument("--depth", type=int, choices=(0, 1), default=SETTINGS["depth"],
                         help="AI lookahead: 0 = network only, 1 = one ply over tile spawns (default)")
     parser.add_argument("--threads", type=int, default=8, help="waitress worker threads")
-    parser.add_argument("--dev", action="store_true", help="use Flask's debug server")
+    parser.add_argument("--dev", action="store_true", default=os.environ.get("FLASK_DEBUG") == "1",
+                        help="use Flask's debug server (also with FLASK_DEBUG=1)")
     args = parser.parse_args()
 
     SETTINGS.update(checkpoint=args.checkpoint, replay_dir=args.replays, depth=args.depth)

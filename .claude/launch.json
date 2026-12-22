@@ -4,8 +4,8 @@
     {
       "name": "web",
       "runtimeExecutable": "python3",
-      "runtimeArgs": ["-u", "web/app.py"],
-      "port": 5000
+      "runtimeArgs": ["-u", "web/app.py", "--port", "5050"],
+      "port": 5050
     }
   ]
 }

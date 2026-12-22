@@ -20,6 +20,16 @@ def test_move_valid(client):
     assert r.get_json()["action"] in r.get_json()["legal"]
 
 
+def test_move_explains_every_allowed_option(client):
+    data = client.post("/api/move", json={"board": GOOD}).get_json()
+    allowed = {str(a) for a in data["legal"] if a != 2}  # DOWN is blocked while others are legal
+    assert set(data["quantiles"]) == set(data["values"]) == set(data["biased_values"]) == allowed
+    for a, q in data["quantiles"].items():
+        assert len(q) == 51 and sum(q) / 51 == pytest.approx(data["values"][a], abs=1e-3)
+    # Without lookahead the move is simply the best option shown
+    assert data["action"] == int(max(data["biased_values"], key=data["biased_values"].get))
+
+
 @pytest.mark.parametrize("body", [
     None, {}, {"board": "hello"}, {"board": [[2, 0], [0, 2]]},
     {"board": [[3, 0, 0, 0], [0, 2, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]},
@@ -47,6 +57,26 @@ def test_game_flow_and_bad_actions(client):
             moved = True
             break
     assert moved
+
+
+def test_ai_only_moves(client):
+    sid = client.post("/api/game/new").get_json()["session_id"]
+    for n in range(1, 4):
+        data = client.post("/api/game/ai-move", json={"session_id": sid}).get_json()
+        assert data["move_count"] == n and data["ai_action"] in range(4) and not data["ai_game_over"]
+    assert client.post("/api/game/ai-move").status_code == 400
+    assert client.post("/api/game/ai-move", json={"session_id": "nope"}).status_code == 404
+
+
+def test_ai_that_is_stuck_ends_the_game():
+    session = SessionManager().create(web_app.get_agent())
+    session.ai_board[:] = [[2, 4, 2, 4], [4, 2, 4, 2], [2, 4, 2, 4], [4, 2, 4, 2]]
+    session._plan_ai_move()
+    data = session.process_ai_move()
+    assert data["ai_action"] == -1 and data["ai_game_over"] and data["ai_spawn"] is None
+    count = data["move_count"]
+    assert session.process_ai_move()["move_count"] == count
+    assert all(session.process_move(a) is None for a in range(4))
 
 
 def test_unknown_session_is_json_404(client):

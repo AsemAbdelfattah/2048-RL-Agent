@@ -5,6 +5,9 @@ Both boards start identical and every turn spawns the same tile value
 (2 or 4) on each board, from one shared RNG. Positions differ because the
 boards differ. The game ends for both players when either one is stuck.
 
+The AI picks its next move in the background while the human is thinking, so
+the reply is usually ready when the human moves.
+
 Sessions expire after SESSION_TTL seconds without a move, and at most
 MAX_SESSIONS are kept (least recently used are dropped first).
 """
@@ -13,10 +16,13 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
 from game import ACTION_NAMES, Game2048
+
+_ai_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ai-move")
 
 
 def legal_actions(board: np.ndarray) -> list[int]:
@@ -41,6 +47,11 @@ class GameSession:
         for _ in range(2):
             self._spawn(self.human_board, self._tile_value())
         self.ai_board = self.human_board.copy()
+        self._plan_ai_move()
+
+    def _plan_ai_move(self):
+        """Start choosing the AI's next move in the background."""
+        self._ai_plan = _ai_pool.submit(self.agent.select_action, self.ai_board.copy())
 
     def _tile_value(self) -> int:
         return 2 if self.rng.random_sample() < 0.9 else 4
@@ -69,31 +80,48 @@ class GameSession:
             self.human_score += int(h_score)
             h_spawn = self._spawn(self.human_board, spawn_val)
 
-            ai_action = self.agent.select_action(self.ai_board)
-            a_spawn = None
-            if ai_action >= 0:
-                self.ai_board, a_score = Game2048._move(self.ai_board, ai_action)
-                self.ai_score += int(a_score)
-                a_spawn = self._spawn(self.ai_board, spawn_val)
-
+            ai_state = self._play_ai(spawn_val)
             self.move_count += 1
             self.human_game_over = not legal_actions(self.human_board)
-            self.ai_game_over = ai_action < 0 or not legal_actions(self.ai_board)
 
             return {
                 "human_board": self.human_board.tolist(),
                 "human_score": self.human_score,
                 "human_spawn": [*h_spawn, spawn_val] if h_spawn else None,
-                "ai_action": ai_action,
-                "ai_action_name": ACTION_NAMES[ai_action] if ai_action >= 0 else "Game Over",
-                "ai_board": self.ai_board.tolist(),
-                "ai_score": self.ai_score,
-                "ai_spawn": [*a_spawn, spawn_val] if a_spawn else None,
+                **ai_state,
                 "game_over": self.human_game_over or self.ai_game_over,
                 "human_game_over": self.human_game_over,
-                "ai_game_over": self.ai_game_over,
                 "move_count": self.move_count,
             }
+
+    def process_ai_move(self) -> dict:
+        """Play one AI move only. Once the AI is stuck, ai_action stays -1."""
+        with self.lock:
+            self.last_active = time.time()
+            if not self.ai_game_over:
+                self.move_count += 1
+            return {**self._play_ai(self._tile_value()), "move_count": self.move_count}
+
+    def _play_ai(self, spawn_val: int) -> dict:
+        """Apply the AI's planned move, spawn a tile and plan the next move."""
+        action, spawn = -1, None
+        if not self.ai_game_over:
+            action = self._ai_plan.result()
+            if action >= 0:
+                self.ai_board, score = Game2048._move(self.ai_board, action)
+                self.ai_score += int(score)
+                spawn = self._spawn(self.ai_board, spawn_val)
+            self.ai_game_over = action < 0 or not legal_actions(self.ai_board)
+            if not self.ai_game_over:
+                self._plan_ai_move()
+        return {
+            "ai_action": action,
+            "ai_action_name": ACTION_NAMES[action] if action >= 0 else "Game Over",
+            "ai_board": self.ai_board.tolist(),
+            "ai_score": self.ai_score,
+            "ai_spawn": [*spawn, spawn_val] if spawn else None,
+            "ai_game_over": self.ai_game_over,
+        }
 
     def get_init_state(self):
         return {"session_id": self.id, "board": self.human_board.tolist(), "score": 0}

@@ -1,6 +1,6 @@
 # 2048 DQN
 
-A deep reinforcement learning agent for 2048, plus a web app where you can watch it play, browse replays, or play against it on the same tile sequence.
+A deep reinforcement learning agent for 2048, plus a web app where you can watch it play or play against it from the same starting board.
 
 The agent learns the value of **afterstates** (the board after a move, before the random tile appears) with a small CNN, using Double DQN, n-step returns, prioritized replay, distributional (QR-DQN) outputs and NoisyNets exploration. It also gets human help: a potential function that favours the "biggest tile in the top-right corner" strategy, and two hand-written move rules (avoid DOWN; favour UP and RIGHT).
 
@@ -191,9 +191,9 @@ Everything is in `config.py`. The settings most worth experimenting with:
 
 ## Web app
 
-`python web/app.py` serves with waitress (falls back to Flask's server if waitress is missing; `--dev` forces it). Options: `--checkpoint`, `--replays`, `--depth 0|1`, `--port`. The same settings can come from `CHECKPOINT_PATH`, `REPLAY_DIR`, `AI_DEPTH` and `PORT`. `.replit` runs `cd web && python app.py`.
+`python web/app.py` serves with waitress (falls back to Flask's server if waitress is missing; `--dev` forces it). Options: `--checkpoint`, `--replays`, `--depth 0|1`, `--port`. The same settings can come from `CHECKPOINT_PATH`, `REPLAY_DIR`, `AI_DEPTH` and `PORT`. It also runs under gunicorn (`cd web && gunicorn app:app --preload`), which is how the Replit deployment starts it.
 
-API: `POST /api/move {"board": 4×4}`, `POST /api/game/new`, `POST /api/game/move {"session_id", "human_action": 0–3}`, `GET /api/replays`, `GET /api/replays/<file>`, `GET /api/training-history`, `GET /healthz`. Actions are 0 = up, 1 = right, 2 = down, 3 = left.
+API: `POST /api/move {"board": 4×4}` (the move plus the predicted distribution for each option), `POST /api/game/new`, `POST /api/game/move {"session_id", "human_action": 0–3}`, `POST /api/game/ai-move {"session_id"}`, `GET /api/replays`, `GET /api/replays/<file>`, `GET /api/training-history`, `GET /healthz`. Actions are 0 = up, 1 = right, 2 = down, 3 = left.
 
 ## Requirements
 

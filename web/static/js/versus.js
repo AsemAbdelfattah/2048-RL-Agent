@@ -1,69 +1,59 @@
 // ═══════════════════════════════════════════════════════════════
 // CHALLENGE AI MODE — Split-screen human vs AI
+// Both boards: fully client-side game logic
+// AI action: stateless server call (no session needed)
 // ═══════════════════════════════════════════════════════════════
 
 let vsHumanRenderer, vsAiRenderer;
-let vsSessionId = null;
 let vsHumanBoard, vsAiBoard;
 let vsHumanScore = 0, vsAiScore = 0;
 let vsMoveCount = 0;
 let vsGameOver = false;
-let vsProcessing = false;
 let vsHumanMilestones, vsAiMilestones;
+let vsReady = false;
 
-const BOARD_SIZE_VS = 320;
-const IS_TOUCH = window.matchMedia('(pointer: coarse)').matches;
-const MOVE_HINT = IS_TOUCH ? 'Swipe the boards or use the arrows' : 'Use arrow keys to play';
+// Animation lock — only blocks for the slide animation duration
+let vsAnimLock = false;
+
+// Async AI pipeline
+let vsAiQueue = 0;       // number of AI moves to fetch
+let vsAiFetching = false; // true while processing the queue
+let vsAiPrefetch = null;  // in-flight prefetch promise
+let vsHumanDone = false;
+let vsAiDone = false;
+
+const BOARD_SIZE_VS = 400;
+
+// Cached DOM refs for stats
+let _vsStatEls = null;
+function _getVsStatEls() {
+  if (!_vsStatEls) {
+    _vsStatEls = {
+      humanScore: document.getElementById('vs-human-score'),
+      humanMax:   document.getElementById('vs-human-max'),
+      humanMoves: document.getElementById('vs-human-moves'),
+      aiScore:    document.getElementById('vs-ai-score'),
+      aiMax:      document.getElementById('vs-ai-max'),
+      aiMoves:    document.getElementById('vs-ai-moves'),
+    };
+  }
+  return _vsStatEls;
+}
 
 function initVersus() {
   vsHumanRenderer = new BoardRenderer('versus-human-board', { size: BOARD_SIZE_VS });
   vsAiRenderer = new BoardRenderer('versus-ai-board', { size: BOARD_SIZE_VS });
-  enableSwipe(document.querySelector('#versus-mode .versus-container'), versusHumanMove);
+  newVersusGame();
 }
 
-// ── Swipe gestures (touch screens) ───────────────────────────
-// Swipes anywhere over the two boards move the human board.
-
-function enableSwipe(el, onMove) {
-  if (!el) return;
-  const MIN_DIST = 30;
-  let startX = 0, startY = 0, tracking = false;
-
-  el.addEventListener('touchstart', (e) => {
-    if (e.touches.length !== 1) { tracking = false; return; }
-    startX = e.touches[0].clientX;
-    startY = e.touches[0].clientY;
-    tracking = true;
-  }, { passive: true });
-
-  // Stop the page from scrolling while a swipe is in progress
-  el.addEventListener('touchmove', (e) => {
-    if (tracking) e.preventDefault();
-  }, { passive: false });
-
-  el.addEventListener('touchend', (e) => {
-    if (!tracking) return;
-    tracking = false;
-    const dx = e.changedTouches[0].clientX - startX;
-    const dy = e.changedTouches[0].clientY - startY;
-    if (Math.max(Math.abs(dx), Math.abs(dy)) < MIN_DIST) return;
-    if (Math.abs(dx) > Math.abs(dy)) onMove(dx > 0 ? 1 : 3);
-    else onMove(dy > 0 ? 2 : 0);
-  });
-}
-
-async function readError(resp, fallback) {
-  try {
-    const body = await resp.json();
-    return body.error || fallback;
-  } catch (e) {
-    return fallback;
-  }
-}
-
-async function newVersusGame() {
+function newVersusGame() {
   vsGameOver = false;
-  vsProcessing = false;
+  vsAnimLock = false;
+  vsHumanDone = false;
+  vsAiDone = false;
+  vsAiQueue = 0;
+  vsAiFetching = false;
+  vsAiPrefetch = null;
   vsHumanScore = 0;
   vsAiScore = 0;
   vsMoveCount = 0;
@@ -74,122 +64,153 @@ async function newVersusGame() {
   document.getElementById('versus-ai-gameover').classList.remove('visible');
   closeVersusResult();
 
-  setVsStatus('human', MOVE_HINT);
+  // Initialize both boards client-side with identical tiles
+  vsHumanBoard = emptyBoard();
+  spawnTile(vsHumanBoard);
+  spawnTile(vsHumanBoard);
+  vsAiBoard = copyBoard(vsHumanBoard);
 
-  try {
-    const resp = await fetch('/api/game/new', { method: 'POST' });
-    if (!resp.ok) {
-      setVsStatus('gameover', await readError(resp, 'Could not start a game'));
-      return;
-    }
-    const data = await resp.json();
-
-    vsSessionId = data.session_id;
-    vsHumanBoard = data.board;
-    vsAiBoard = data.board.map(r => [...r]);
-
-    vsHumanRenderer.setBoard(vsHumanBoard);
-    vsAiRenderer.setBoard(vsAiBoard);
-    updateVsStats();
-  } catch (e) {
-    console.error('Failed to create game:', e);
-    setVsStatus('gameover', 'Failed to connect to server');
-  }
+  vsHumanRenderer.setBoard(vsHumanBoard);
+  vsAiRenderer.setBoard(vsAiBoard);
+  vsReady = true;
+  updateVsStats();
 }
 
 function updateVsStats() {
-  document.getElementById('vs-human-score').textContent = formatNumber(vsHumanScore);
-  document.getElementById('vs-human-max').textContent = maxTile(vsHumanBoard || emptyBoard());
-  document.getElementById('vs-ai-score').textContent = formatNumber(vsAiScore);
-  document.getElementById('vs-ai-max').textContent = maxTile(vsAiBoard || emptyBoard());
-  document.getElementById('vs-moves').textContent = vsMoveCount;
+  const els = _getVsStatEls();
+  els.humanScore.textContent = formatNumber(vsHumanScore);
+  els.humanMax.textContent = maxTile(vsHumanBoard || emptyBoard());
+  els.humanMoves.textContent = vsMoveCount;
+  els.aiScore.textContent = formatNumber(vsAiScore);
+  els.aiMax.textContent = maxTile(vsAiBoard || emptyBoard());
+  els.aiMoves.textContent = vsMoveCount;
 }
 
-function setVsStatus(type, msg) {
-  const bar = document.getElementById('vs-status');
-  bar.className = 'status-bar ' + type;
-  bar.textContent = msg;
-}
+// ── Human move (fully client-side, instant) ─────────────────
 
-async function versusHumanMove(action) {
-  if (vsProcessing || vsGameOver || !vsSessionId) return;
+function versusHumanMove(action) {
+  if (vsAnimLock || vsGameOver) return;
+  if (!vsReady) return;
 
-  // Client-side check
   const legal = getLegalActions(vsHumanBoard);
   if (!legal.includes(action)) return;
 
-  vsProcessing = true;
-  setVsStatus('ai', 'AI is thinking...');
+  // Scale animation lock with queue depth — shorter when AI needs to catch up
+  const animDur = vsAiQueue > 1 ? Math.max(40, Math.round(ANIM_MS * 0.4)) : ANIM_MS;
+  vsAnimLock = true;
+  setTimeout(() => { vsAnimLock = false; }, animDur);
 
-  try {
-    const resp = await fetch('/api/game/move', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        session_id: vsSessionId,
-        human_action: action,
-      }),
-    });
+  // Apply move using client-side engine
+  const oldHuman = copyBoard(vsHumanBoard);
+  const { board: newBoard, score } = moveBoard(vsHumanBoard, action);
+  vsHumanBoard = newBoard;
+  vsHumanScore += score;
 
-    if (!resp.ok) {
-      vsProcessing = false;
-      if (resp.status === 404) {
-        vsSessionId = null;
-        setVsStatus('gameover', 'This game expired \u2014 press New Game');
-      } else {
-        setVsStatus('human', await readError(resp, MOVE_HINT));
-      }
-      return;
-    }
+  // Spawn tile client-side
+  const spawnPos = spawnTile(vsHumanBoard);
 
-    const data = await resp.json();
+  // Animate immediately (slide + spawn)
+  vsHumanRenderer.animateMove(oldHuman, action, vsHumanBoard, spawnPos, animDur);
 
-    // Animate human board
-    const oldHuman = copyBoard(vsHumanBoard);
-    vsHumanBoard = data.human_board;
-    vsHumanScore = data.human_score;
-    vsHumanRenderer.animateMove(
-      oldHuman, action, vsHumanBoard,
-      data.human_spawn ? [data.human_spawn[0], data.human_spawn[1]] : null
-    );
+  vsMoveCount++;
+  updateVsStats();
+  checkMilestones();
 
-    // After human animation, animate AI board
-    setTimeout(() => {
-      if (data.ai_action >= 0) {
+  // Check human game over
+  if (getLegalActions(vsHumanBoard).length === 0) {
+    vsHumanDone = true;
+    document.getElementById('versus-human-gameover').classList.add('visible');
+    checkVersusEnd();
+  }
+
+  // Queue an async AI move
+  enqueueAiMove();
+}
+
+// ── Async AI pipeline (non-blocking, stateless) ─────────────
+
+function fetchAiMove() {
+  // Stateless: send current AI board, get back the action
+  return apiFetch('/api/move', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ board: vsAiBoard }),
+  }).then(r => r.json());
+}
+
+function enqueueAiMove() {
+  vsAiQueue++;
+  // Start prefetching immediately so it runs in parallel with human's animation
+  if (!vsAiPrefetch && !vsAiFetching) {
+    vsAiPrefetch = fetchAiMove();
+  }
+  if (vsAiFetching) return; // queue will drain when current fetch completes
+  drainAiQueue();
+}
+
+async function drainAiQueue() {
+  vsAiFetching = true;
+
+  while (vsAiQueue > 0 && !vsAiDone) {
+    vsAiQueue--;
+
+    try {
+      // Use prefetch if available, otherwise fetch fresh
+      const dataPromise = vsAiPrefetch || fetchAiMove();
+      vsAiPrefetch = null;
+
+      const data = await dataPromise;
+
+      if (data.action >= 0) {
+        // Apply AI move client-side
         const oldAi = copyBoard(vsAiBoard);
-        vsAiBoard = data.ai_board;
-        vsAiScore = data.ai_score;
-        vsAiRenderer.animateMove(
-          oldAi, data.ai_action, vsAiBoard,
-          data.ai_spawn ? [data.ai_spawn[0], data.ai_spawn[1]] : null
-        );
+        const { board: newBoard, score } = moveBoard(vsAiBoard, data.action);
+        vsAiBoard = newBoard;
+        vsAiScore += score;
+
+        // Spawn tile client-side
+        const spawnPos = spawnTile(vsAiBoard);
+
+        // Scale animation: shorter when queue is backed up
+        const animDur = vsAiQueue > 0 ? Math.max(40, Math.round(ANIM_MS * 0.4)) : ANIM_MS;
+        vsAiRenderer.animateMove(oldAi, data.action, vsAiBoard, spawnPos, animDur);
+
+        // Check AI game over after move + spawn
+        if (getLegalActions(vsAiBoard).length === 0) {
+          vsAiDone = true;
+          document.getElementById('versus-ai-gameover').classList.add('visible');
+          checkVersusEnd();
+        }
+
+        // If more moves queued, prefetch next while animation plays,
+        // then wait for animation to finish before applying
+        if (vsAiQueue > 0 && !vsAiDone) {
+          vsAiPrefetch = fetchAiMove();
+          await new Promise(resolve => setTimeout(resolve, animDur + 10));
+        }
+      } else {
+        // No legal actions — AI game over
+        vsAiDone = true;
+        document.getElementById('versus-ai-gameover').classList.add('visible');
+        checkVersusEnd();
       }
 
-      vsMoveCount = data.move_count;
       updateVsStats();
       checkMilestones();
-
-      if (data.game_over) {
-        vsGameOver = true;
-        if (data.human_game_over) {
-          document.getElementById('versus-human-gameover').classList.add('visible');
-        }
-        if (data.ai_game_over || data.game_over) {
-          document.getElementById('versus-ai-gameover').classList.add('visible');
-        }
-        showVersusResult();
-      } else {
-        setVsStatus('human', 'Your turn \u2014 ' + MOVE_HINT.toLowerCase());
-      }
-
-      vsProcessing = false;
-    }, ANIM_MS + 60);
-
-  } catch (e) {
-    console.error('Versus move error:', e);
-    vsProcessing = false;
-    setVsStatus('gameover', 'Connection error');
+    } catch (e) {
+      console.error('AI move error:', e);
+    }
   }
+
+  vsAiFetching = false;
+}
+
+// ── Game over ───────────────────────────────────────────────
+
+function checkVersusEnd() {
+  if (!vsHumanDone && !vsAiDone) return;
+  vsGameOver = true;
+  setTimeout(showVersusResult, ANIM_MS + 50);
 }
 
 function checkMilestones() {
@@ -232,11 +253,17 @@ function showVersusResult() {
     document.getElementById('vs-result-title').style.color = 'var(--text)';
   }
 
+  announce(`${title} Your score: ${formatNumber(humanScore)}. AI score: ${formatNumber(aiScore)}.`);
+
   document.getElementById('vs-result-title').textContent = title;
   document.getElementById('vs-result-human').textContent = formatNumber(humanScore);
   document.getElementById('vs-result-ai').textContent = formatNumber(aiScore);
-  document.getElementById('versus-result').classList.add('visible');
-  setVsStatus('gameover', `Game Over! ${title}`);
+  const resultEl = document.getElementById('versus-result');
+  resultEl.classList.add('visible');
+
+  // Focus the play again button for keyboard users
+  const playAgainBtn = resultEl.querySelector('.btn');
+  if (playAgainBtn) playAgainBtn.focus();
 }
 
 function closeVersusResult() {
@@ -246,6 +273,15 @@ function closeVersusResult() {
 // ── Keyboard ─────────────────────────────────────────────────
 
 function handleVersusKey(e) {
+  // Close result dialog on Escape
+  if (e.key === 'Escape') {
+    const resultEl = document.getElementById('versus-result');
+    if (resultEl.classList.contains('visible')) {
+      closeVersusResult();
+      return;
+    }
+  }
+
   switch (e.key) {
     case 'ArrowUp':    e.preventDefault(); versusHumanMove(0); break;
     case 'ArrowRight': e.preventDefault(); versusHumanMove(1); break;

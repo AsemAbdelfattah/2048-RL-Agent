@@ -74,17 +74,21 @@ class Policy:
 
     # ── Values ───────────────────────────────────────────────────
 
+    def _outputs(self, afterstates_log2: torch.Tensor) -> torch.Tensor:
+        """Raw network outputs for (N, 4, 4) log2 afterstates. Noise off."""
+        was_training = self.net.training
+        self.net.eval()
+        try:
+            return self.net(encode_boards_gpu_log2(afterstates_log2, self.cfg.num_channels))
+        finally:
+            self.net.train(was_training)
+
     @torch.no_grad()
     def values(self, afterstates_log2: torch.Tensor) -> torch.Tensor:
         """V(x) for (N, 4, 4) log2 afterstates → (N,). Noise off."""
         if afterstates_log2.shape[0] == 0:
             return torch.zeros(0, device=self.device)
-        was_training = self.net.training
-        self.net.eval()
-        try:
-            out = self.net(encode_boards_gpu_log2(afterstates_log2, self.cfg.num_channels))
-        finally:
-            self.net.train(was_training)
+        out = self._outputs(afterstates_log2)
         if self.cfg.value_target == "tile_chances":
             return tile_chances.score(out, afterstates_log2, self.cfg)
         v = out.float().mean(dim=1)
@@ -118,6 +122,31 @@ class Policy:
         else:
             q = self.cfg.points_share * all_action_rewards(scores, self.cfg) + self.cfg.gamma * v
         return torch.where(legal, q, torch.full_like(q, float("-inf")))
+
+    @torch.no_grad()
+    def explain(self, board: np.ndarray) -> dict:
+        """
+        What the network predicts (depth 0) for each move the rules allow on
+        one raw 4×4 board, keyed by action:
+          quantiles      predicted distribution; empty for networks without quantiles
+          values         its mean, Q(s, a)
+          biased_values  the mean plus the hand-coded UP/RIGHT bonus
+        """
+        b = torch.from_numpy(to_log2(np.asarray(board, dtype=np.int64))).to(self.device).unsqueeze(0)
+        after, _, legal = self._expand(b)
+        q = self.move_values(b)[0]
+        prior = action_prior(legal.float(), self.cfg)[0]
+        allowed = [a for a in range(4) if prior[a] > -1e5]  # legal, and not a blocked DOWN
+        quantiles = {}
+        if self.net.num_quantiles > 1:
+            out = self._outputs(after[0]).float()
+            spread = out - out.mean(dim=1, keepdim=True) + q.unsqueeze(1)
+            quantiles = {a: spread[a].tolist() for a in allowed}
+        return {
+            "quantiles": quantiles,
+            "values": {a: q[a].item() for a in allowed},
+            "biased_values": {a: (q[a] + prior[a]).item() for a in allowed},
+        }
 
     # ── Action selection ─────────────────────────────────────────
 

@@ -3,7 +3,7 @@
 // Configurable board size for split-screen support.
 // ═══════════════════════════════════════════════════════════════
 
-const ANIM_MS = 150;
+let ANIM_MS = 150;
 
 class BoardRenderer {
   constructor(containerId, opts) {
@@ -36,7 +36,9 @@ class BoardRenderer {
     this.tileLayer.className = 'tile-layer';
     this.container.appendChild(this.tileLayer);
 
-    this._fitToParent();
+    requestAnimationFrame(() => this._fitToParent());
+    this._resizeHandler = () => this._fitToParent();
+    window.addEventListener('resize', this._resizeHandler);
   }
 
   _fitToParent() {
@@ -51,7 +53,7 @@ class BoardRenderer {
       el = el.parentElement;
     }
     if (avail > 0) {
-      const scale = avail / this.boardPx;
+      const scale = Math.max(avail / this.boardPx, 0.5);
       this.container.style.transform = `scale(${scale})`;
       this.container.style.transformOrigin = 'top center';
       this.container.parentElement.style.height = (this.boardPx * scale) + 'px';
@@ -108,9 +110,10 @@ class BoardRenderer {
     }
   }
 
-  animateMove(oldBoard, action, finalBoard, spawnPos) {
+  animateMove(oldBoard, action, finalBoard, spawnPos, animDuration) {
     this.animId++;
     const myId = this.animId;
+    const dur = animDuration != null ? animDuration : ANIM_MS;
 
     const { animations } = moveBoardTracked(oldBoard, action);
 
@@ -120,6 +123,7 @@ class BoardRenderer {
     });
 
     this.tileLayer.innerHTML = '';
+    const transition = `left ${dur}ms ease-in-out, top ${dur}ms ease-in-out`;
     const els = [];
     animations.forEach(anim => {
       const el = document.createElement('div');
@@ -141,7 +145,7 @@ class BoardRenderer {
     void this.tileLayer.offsetWidth;
 
     els.forEach(el => {
-      el.style.transition = '';
+      el.style.transition = transition;
       const a = el._anim;
       el.style.left = this._left(a.toC) + 'px';
       el.style.top  = this._top(a.toR) + 'px';
@@ -150,6 +154,6 @@ class BoardRenderer {
     setTimeout(() => {
       if (this.animId !== myId) return;
       this.setBoard(finalBoard, { merges, spawn: spawnPos });
-    }, ANIM_MS + 10);
+    }, dur + 10);
   }
 }
