@@ -1,6 +1,6 @@
 # 2048 DQN
 
-A deep reinforcement learning agent for 2048, plus a web app where you can watch it play or play against it from the same starting board.
+A deep reinforcement learning agent for 2048, plus a web app that shows how it chooses its moves, lets you play against it from the same starting board, and explains how it learned.
 
 The agent learns the value of **afterstates** (the board after a move, before the random tile appears) with a small CNN, using Double DQN, n-step returns, prioritized replay, distributional (QR-DQN) outputs and NoisyNets exploration. It also gets human help: a potential function that favours the "biggest tile in the top-right corner" strategy, and two hand-written move rules (avoid DOWN; favour UP and RIGHT).
 
@@ -154,19 +154,20 @@ The pre-fix code is the first commit in this repository.
 
 ## History (v1–v10)
 
-Runs live in `runs/2048 DQN Agent v*/`. Scores are from the last 500 training episodes, with exploration on. Notes are given only where the run matches an entry in `web/data/training_history.json`.
+Runs live in `runs/2048 DQN Agent v*/`. Training columns cover the last 500 training episodes, with exploration on. "Fresh games" is the last saved network playing new games with no exploration (500 games; 200 for v8 and v9), measured in December 2026. Versions 7–10 play with the move rules and earlier ones without, so compare across that line with care. Notes are given only where the run matches an entry in `web/data/training_history.json`.
 
-| Run | Episodes | Avg score | Best | ≥1024 | ≥2048 | Notes |
-|---|---|---|---|---|---|---|
-| v1 | 500 | 1,135 | 3,092 | 0% | 0% | Vanilla DQN, ε-greedy |
-| v2 | 26,007 | 7,563 | 27,172 | 25% | 0% | Dueling, n-step, PER, shaping, GPU engine |
-| v3 | 11,728 | 7,355 | 25,316 | 24% | 0% | |
-| v4 | 6,965 | 2,992 | 7,172 | 0% | 0% | |
-| v5 | 8,492 | 3,160 | 7,620 | 0% | 0% | |
-| v6 | 8,762 | 4,739 | 12,176 | 3% | 0% | |
-| v7 | 7,162 | 12,229 | 54,828 | 57% | 13% | Afterstate V-network |
-| v8, v9 | — | — | — | — | — | no stats saved |
-| v10 | 12,500 | 21,090 | 72,228 | 79% | 48% | tuned; deployed |
+| Run | Episodes | Training avg | Best | ≥1024 | ≥2048 | Fresh games | Notes |
+|---|---|---|---|---|---|---|---|
+| v1 | 30,376 | — | — | — | — | 11,117 ± 223 | Vanilla DQN, ε-greedy. Its saved stats are from a later 66-second, 500-game run that overwrote them |
+| v2 | 26,007 | 7,563 | 27,172 | 25% | 0% | 9,568 ± 171 | Dueling, n-step, PER, shaping, GPU engine |
+| v3 | 11,728 | 7,355 | 25,316 | 24% | 0% | 8,942 ± 172 | v2 with a wider network (1.59M parameters), still ε-greedy |
+| v4 | 6,965 | 2,992 | 7,172 | 0% | 0% | 5,228 ± 97 | |
+| v5 | 8,492 | 3,160 | 7,620 | 0% | 0% | 3,540 ± 76 | |
+| v6 | 8,762 | 4,739 | 12,176 | 3% | 0% | 3,233 ± 94 | |
+| v7 | 7,162 | 12,229 | 54,828 | 57% | 13% | 12,092 ± 340 | Afterstate V-network, NoisyNets and QR-DQN, all new in this version |
+| v8 | 3,085 | — | — | — | — | 14,129 ± 616 | no stats saved |
+| v9 | 3,867 | — | — | — | — | 16,513 ± 633 | no stats saved |
+| v10 | 12,500 | 21,090 | 72,228 | 79% | 48% | 18,646 ± 509 | tuned; deployed |
 
 The configs of v1–v9 were not saved, so these runs cannot be reproduced exactly.
 
@@ -191,9 +192,17 @@ Everything is in `config.py`. The settings most worth experimenting with:
 
 ## Web app
 
-`python web/app.py` serves with waitress (falls back to Flask's server if waitress is missing; `--dev` forces it). Options: `--checkpoint`, `--replays`, `--depth 0|1`, `--port`. The same settings can come from `CHECKPOINT_PATH`, `REPLAY_DIR`, `AI_DEPTH` and `PORT`. It also runs under gunicorn (`cd web && gunicorn app:app --preload`), which is how the Replit deployment starts it.
+`python web/app.py` serves with waitress (falls back to Flask's server if waitress is missing; `--dev` forces it, reloads on changes and only accepts connections from this computer). Options: `--checkpoint`, `--replays`, `--depth 0|1`, `--port`. The same settings can come from `CHECKPOINT_PATH`, `REPLAY_DIR`, `AI_DEPTH` and `PORT`. It also runs under gunicorn (`cd web && gunicorn app:app --preload`), which is how the Replit deployment starts it.
 
-API: `POST /api/move {"board": 4×4}` (the move plus the predicted distribution for each option), `POST /api/game/new`, `POST /api/game/move {"session_id", "human_action": 0–3}`, `POST /api/game/ai-move {"session_id"}`, `GET /api/replays`, `GET /api/replays/<file>`, `GET /api/training-history`, `GET /healthz`. Actions are 0 = up, 1 = right, 2 = down, 3 = left.
+It has three pages:
+
+- `/` tells the story. The board at the top plays a recorded stretch of a real game, up to its first 2048 tile, then carries on live with moves from the server. The four small boards show each option and its score.
+- `/play` is a game against the AI, one move each.
+- `/how-it-works` is the long explanation.
+
+Your name, email address and links to the code and your CV go in `web/data/site.json`. They appear in the header and footer; anything left blank is hidden. The weekend chart is drawn from `timeline` in `web/data/training_history.json`.
+
+API: `POST /api/move {"board": 4×4}` (the move, the score of each option the move rules allow, and the predicted distribution for each), `POST /api/game/new`, `POST /api/game/move {"session_id", "human_action": 0–3}`, `POST /api/game/ai-move {"session_id"}`, `GET /api/replays`, `GET /api/replays/<file>`, `GET /api/training-history`, `GET /healthz`. Actions are 0 = up, 1 = right, 2 = down, 3 = left.
 
 ## Requirements
 

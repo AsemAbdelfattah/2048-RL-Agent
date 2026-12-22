@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Play 2048 against the AI{% endblock %}
+{% block page_class %}play-page{% endblock %}
+
+{% block header %}
+<header class="play-bar">
+  <a href="/">Back to the story</a>
+  <button class="btn quiet" id="btn-new-game">New game</button>
+</header>
+{% endblock %}
+
+{% block main %}
+<h1 class="sr-only">Play 2048 against the AI</h1>
+
+<div class="versus">
+  <section class="player ai" aria-labelledby="ai-title">
+    <div class="player-info">
+      <h2 id="ai-title">The AI</h2>
+      <div class="player-score" id="vs-ai-score">0</div>
+      <p class="player-note">One move for each of yours, from the same start</p>
+    </div>
+    <div class="board-wrap">
+      <div class="board" id="versus-ai-board" role="img" aria-label="The AI's board"></div>
+      <div class="game-over" id="versus-ai-gameover" aria-hidden="true">Game over</div>
+    </div>
+  </section>
+
+  <section class="player you" aria-labelledby="you-title">
+    <div class="player-info">
+      <h2 id="you-title">You</h2>
+      <div class="player-score" id="vs-human-score">0</div>
+    </div>
+    <div class="board-wrap">
+      <div class="board" id="versus-human-board" role="img" aria-label="Your board"></div>
+      <div class="game-over" id="versus-human-gameover" aria-hidden="true">Game over</div>
+    </div>
+  </section>
+</div>
+
+<p class="versus-status"><span class="touch-only">Swipe to move.</span><span class="keys-only">Use the arrow keys to move, N for a new game.</span> <span id="vs-status"></span></p>
+
+<div class="touch-controls" role="group" aria-label="Move tiles">
+  <button class="btn quiet" data-action="0" aria-label="Up">&uarr;</button>
+  <button class="btn quiet" data-action="3" aria-label="Left">&larr;</button>
+  <button class="btn quiet" data-action="1" aria-label="Right">&rarr;</button>
+  <button class="btn quiet" data-action="2" aria-label="Down">&darr;</button>
+</div>
+
+<dialog class="result" id="versus-result" aria-labelledby="vs-result-title" aria-describedby="vs-result-reason">
+  <h2 id="vs-result-title"></h2>
+  <p id="vs-result-reason"></p>
+  <div class="scores">
+    <div>You <strong id="vs-result-human"></strong></div>
+    <div>The AI <strong id="vs-result-ai"></strong></div>
+  </div>
+  <button class="btn" id="btn-play-again">Play again</button>
+</dialog>
+{% endblock %}
+
+{% block footer %}{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/engine.js"></script>
+<script src="/static/js/renderer.js"></script>
+<script src="/static/js/versus.js"></script>
+{% endblock %}

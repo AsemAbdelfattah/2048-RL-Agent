@@ -4,7 +4,7 @@ Flask server for the 2048 agent web app.
 Run:  python web/app.py                         # production server (waitress), port 5000
       python web/app.py --port 3000 --depth 0   # faster, weaker AI (no lookahead)
       python web/app.py --checkpoint runs/v11/checkpoints/dqn_final.pt --replays runs/v11/replays
-      python web/app.py --dev                   # Flask debug server with auto-reload
+      python web/app.py --dev                   # Flask debug server with auto-reload, this computer only
 
 Environment variables (used when imported by another WSGI server):
     CHECKPOINT_PATH, REPLAY_DIR, AI_DEPTH, PORT
@@ -35,6 +35,7 @@ SETTINGS = {
     "checkpoint": os.environ.get("CHECKPOINT_PATH", os.path.join(ROOT_DIR, "checkpoint", "model.pt")),
     "replay_dir": os.environ.get("REPLAY_DIR", os.path.join(WEB_DIR, "data", "replays")),
     "history_path": os.path.join(WEB_DIR, "data", "training_history.json"),
+    "site_path": os.path.join(WEB_DIR, "data", "site.json"),
     "depth": int(os.environ.get("AI_DEPTH", "1")),
 }
 
@@ -117,9 +118,32 @@ def handle_unexpected(err: Exception):
 
 # ── Routes ────────────────────────────────────────────────────
 
+def load_json(path: str) -> dict:
+    if not os.path.isfile(path):
+        return {}
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+@app.context_processor
+def site_details():
+    """Your name and links, from data/site.json. The pages leave out the blank ones."""
+    return {"site": load_json(SETTINGS["site_path"])}
+
+
 @app.route("/")
 def index():
-    return render_template("index.html")
+    return render_template("index.html", timeline=load_json(SETTINGS["history_path"])["timeline"])
+
+
+@app.route("/play")
+def play():
+    return render_template("play.html")
+
+
+@app.route("/how-it-works")
+def how_it_works():
+    return render_template("how-it-works.html")
 
 
 @app.route("/api/replays")
@@ -148,9 +172,10 @@ def ai_move():
     legal = legal_actions(board)
     if not legal:
         return jsonify({"action": -1, "action_name": "Game Over", "legal": []})
-    action = agent.select_action(board)
+    scores = agent.move_scores(board)
+    action = max(scores, key=scores.get)
     return jsonify({"action": action, "action_name": ACTION_NAMES[action], "legal": legal,
-                    **agent.explain(board)})
+                    "scores": scores, **agent.explain(board)})
 
 
 @app.route("/api/game/new", methods=["POST"])
@@ -183,10 +208,7 @@ def ai_game_move():
 
 @app.route("/api/training-history")
 def training_history():
-    if os.path.isfile(SETTINGS["history_path"]):
-        with open(SETTINGS["history_path"]) as f:
-            return jsonify(json.load(f))
-    return jsonify({"versions": []})
+    return jsonify(load_json(SETTINGS["history_path"]) or {"versions": []})
 
 
 @app.route("/healthz")
@@ -198,7 +220,7 @@ def healthz():
 
 def main():
     parser = argparse.ArgumentParser(description="2048 agent web app")
-    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--host", help="default: 0.0.0.0, or 127.0.0.1 with --dev")
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", 5000)))
     parser.add_argument("--checkpoint", default=SETTINGS["checkpoint"])
     parser.add_argument("--replays", default=SETTINGS["replay_dir"], help="replay JSON directory")
@@ -209,23 +231,26 @@ def main():
                         help="use Flask's debug server (also with FLASK_DEBUG=1)")
     args = parser.parse_args()
 
+    # Flask's debugger can run code, so don't offer it to the whole network by default.
+    host = args.host or ("127.0.0.1" if args.dev else "0.0.0.0")
+
     SETTINGS.update(checkpoint=args.checkpoint, replay_dir=args.replays, depth=args.depth)
     if get_agent() is not None:
         print(f"Loaded {args.checkpoint} (lookahead depth {args.depth})")
     else:
         print(f"WARNING: {_agent_error}. AI moves will return 503.")
 
-    print(f"\n2048 web app running at http://{args.host}:{args.port}  (Ctrl+C to stop)\n")
+    print(f"\n2048 web app running at http://{host}:{args.port}  (Ctrl+C to stop)\n")
     if args.dev:
-        app.run(host=args.host, port=args.port, debug=True)
+        app.run(host=host, port=args.port, debug=True)
         return
     try:
         from waitress import serve
     except ImportError:
         print("waitress is not installed (pip install waitress); falling back to Flask's dev server.")
-        app.run(host=args.host, port=args.port, debug=False)
+        app.run(host=host, port=args.port, debug=False)
         return
-    serve(app, host=args.host, port=args.port, threads=args.threads)
+    serve(app, host=host, port=args.port, threads=args.threads)
 
 
 if __name__ == "__main__":

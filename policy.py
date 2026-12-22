@@ -152,6 +152,11 @@ class Policy:
 
     def select_action(self, board: np.ndarray, depth: int = 0) -> int:
         """Best move for one raw 4×4 board, or -1 if no move is legal."""
+        scores = self.move_scores(board, depth)
+        return max(scores, key=scores.get) if scores else -1
+
+    def move_scores(self, board: np.ndarray, depth: int = 0) -> dict[int, float]:
+        """What select_action compares: the score of each move the rules allow."""
         board_log2 = torch.from_numpy(to_log2(np.asarray(board, dtype=np.int64))).to(self.device)
         if depth == 0:
             scores = self._depth0_scores(board_log2.unsqueeze(0))[0]
@@ -159,9 +164,7 @@ class Policy:
             scores = self._depth1_scores(board_log2)
         else:
             raise ValueError("depth must be 0 or 1")
-        if torch.isinf(scores).all() and (scores < 0).all():
-            return -1
-        return int(scores.argmax().item())
+        return {a: s for a, s in enumerate(scores.tolist()) if s > -1e5}  # drops illegal moves and a blocked DOWN
 
     def _depth0_scores(self, boards_log2: torch.Tensor) -> torch.Tensor:
         _, _, legal = self._expand(boards_log2)

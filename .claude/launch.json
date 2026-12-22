@@ -6,6 +6,12 @@
       "runtimeExecutable": "python3",
       "runtimeArgs": ["-u", "web/app.py", "--port", "5050"],
       "port": 5050
+    },
+    {
+      "name": "web-dev",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["-u", "web/app.py", "--dev", "--port", "5051"],
+      "port": 5051
     }
   ]
 }

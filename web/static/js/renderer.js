@@ -1,159 +1,85 @@
 // ═══════════════════════════════════════════════════════════════
 // BOARD RENDERER (absolute-positioned tiles with CSS transitions)
-// Configurable board size for split-screen support.
+// Everything is sized as a share of the board, so CSS alone decides
+// how big a board is and it stays sharp at any width.
 // ═══════════════════════════════════════════════════════════════
 
-let ANIM_MS = 150;
+const ANIM_MS = 150;
+
+const BOARD_PAD = 3;        // % of the board's width
+const CELL_GAP = 2.5;       // the stylesheet's .board-bg matches these two
+const CELL_SIZE = (100 - 2 * BOARD_PAD - 3 * CELL_GAP) / 4;
+
+function cellOffset(i) {
+  return `${BOARD_PAD + i * (CELL_SIZE + CELL_GAP)}%`;
+}
 
 class BoardRenderer {
-  constructor(containerId, opts) {
+  constructor(containerId) {
     this.container = document.getElementById(containerId);
-    const boardPx = (opts && opts.size) || 400;
-    this.boardPad = 12;
-    this.cellGap = 10;
-    this.cellSize = (boardPx - 2 * this.boardPad - 3 * this.cellGap) / 4;
-    this.tileLayer = null;
+    this.label = this.container.getAttribute('aria-label') || 'Game board';
     this.animId = 0;
-    this._setup(boardPx);
-  }
-
-  _setup(boardPx) {
-    this.boardPx = boardPx;
-    this.container.innerHTML = '';
-    this.container.style.width = boardPx + 'px';
-    this.container.style.height = boardPx + 'px';
 
     const bg = document.createElement('div');
     bg.className = 'board-bg';
-    for (let i = 0; i < 16; i++) {
-      const cell = document.createElement('div');
-      cell.className = 'bg-cell';
-      bg.appendChild(cell);
-    }
-    this.container.appendChild(bg);
-
+    for (let i = 0; i < 16; i++) bg.appendChild(document.createElement('div'));
     this.tileLayer = document.createElement('div');
     this.tileLayer.className = 'tile-layer';
-    this.container.appendChild(this.tileLayer);
-
-    requestAnimationFrame(() => this._fitToParent());
-    this._resizeHandler = () => this._fitToParent();
-    window.addEventListener('resize', this._resizeHandler);
+    this.container.replaceChildren(bg, this.tileLayer);
   }
 
-  _fitToParent() {
-    // Walk up DOM to find a parent narrower than the board
-    let el = this.container.parentElement;
-    let avail = 0;
-    while (el && el !== document.body) {
-      if (el.clientWidth > 0 && el.clientWidth < this.boardPx) {
-        avail = el.clientWidth;
-        break;
-      }
-      el = el.parentElement;
-    }
-    if (avail > 0) {
-      const scale = Math.max(avail / this.boardPx, 0.5);
-      this.container.style.transform = `scale(${scale})`;
-      this.container.style.transformOrigin = 'top center';
-      this.container.parentElement.style.height = (this.boardPx * scale) + 'px';
-    } else {
-      this.container.style.transform = '';
-      this.container.parentElement.style.height = '';
-    }
-  }
-
-  _left(c) { return this.boardPad + c * (this.cellSize + this.cellGap); }
-  _top(r)  { return this.boardPad + r * (this.cellSize + this.cellGap); }
-
-  _makeTile(r, c, value) {
+  _addTile(r, c, value) {
     const el = document.createElement('div');
     el.className = 'tile';
     el.dataset.value = value;
     el.textContent = value;
-    el.style.width = this.cellSize + 'px';
-    el.style.height = this.cellSize + 'px';
-    el.style.lineHeight = this.cellSize + 'px';
-    el.style.fontSize = this._fontSize(value, this.cellSize);
-    el.style.left = this._left(c) + 'px';
-    el.style.top  = this._top(r) + 'px';
+    el.style.width = el.style.height = `${CELL_SIZE}%`;
+    el.dataset.digits = String(value).length;   // the stylesheet narrows longer numbers
+    el.style.left = cellOffset(c);
+    el.style.top = cellOffset(r);
     this.tileLayer.appendChild(el);
     return el;
   }
 
-  _fontSize(value, cellSize) {
-    const base = cellSize * 0.42;
-    if (value >= 16384) return (base * 0.5) + 'px';
-    if (value >= 1024)  return (base * 0.65) + 'px';
-    if (value >= 128)   return (base * 0.75) + 'px';
-    if (value >= 16)    return (base * 0.85) + 'px';
-    return base + 'px';
-  }
-
-  setBoard(board, opts) {
-    const merges = opts && opts.merges;
-    const spawn  = opts && opts.spawn;
-
-    this.tileLayer.innerHTML = '';
+  /** Show a board at once, dropping any slide still in progress. */
+  setBoard(board, { merges, spawn } = {}) {
+    this.animId++;
+    this.tileLayer.replaceChildren();
     for (let r = 0; r < 4; r++) {
       for (let c = 0; c < 4; c++) {
-        if (board[r][c] !== 0) {
-          const el = this._makeTile(r, c, board[r][c]);
-          if (merges && merges.has(r + ',' + c)) {
-            el.classList.add('tile-merge');
-          }
-          if (spawn && spawn[0] === r && spawn[1] === c) {
-            el.classList.add('tile-new');
-          }
-        }
+        if (board[r][c] === 0) continue;
+        const el = this._addTile(r, c, board[r][c]);
+        if (merges && merges.has(`${r},${c}`)) el.classList.add('tile-merge');
+        if (spawn && spawn[0] === r && spawn[1] === c) el.classList.add('tile-new');
       }
     }
+    const rows = board.map(row => row.map(v => v || 'empty').join(', ')).join('; ');
+    this.container.setAttribute('aria-label', `${this.label}. Rows from the top: ${rows}`);
   }
 
-  animateMove(oldBoard, action, finalBoard, spawnPos, animDuration) {
-    this.animId++;
-    const myId = this.animId;
-    const dur = animDuration != null ? animDuration : ANIM_MS;
-
+  /** Slide the tiles of oldBoard, then show finalBoard with its new tile. */
+  animateMove(oldBoard, action, finalBoard, spawn, duration = ANIM_MS) {
+    const myId = ++this.animId;
     const { animations } = moveBoardTracked(oldBoard, action);
+    const merges = new Set(
+      animations.filter(a => a.mergedInto).map(a => `${a.toR},${a.toC}`));
 
-    const merges = new Set();
-    animations.forEach(a => {
-      if (a.mergedInto) merges.add(a.toR + ',' + a.toC);
-    });
-
-    this.tileLayer.innerHTML = '';
-    const transition = `left ${dur}ms ease-in-out, top ${dur}ms ease-in-out`;
-    const els = [];
-    animations.forEach(anim => {
-      const el = document.createElement('div');
-      el.className = 'tile';
-      el.dataset.value = anim.value;
-      el.textContent = anim.value;
-      el.style.width = this.cellSize + 'px';
-      el.style.height = this.cellSize + 'px';
-      el.style.lineHeight = this.cellSize + 'px';
-      el.style.fontSize = this._fontSize(anim.value, this.cellSize);
+    this.tileLayer.replaceChildren();
+    const tiles = animations.map(a => {
+      const el = this._addTile(a.fromR, a.fromC, a.value);
       el.style.transition = 'none';
-      el.style.left = this._left(anim.fromC) + 'px';
-      el.style.top  = this._top(anim.fromR) + 'px';
-      this.tileLayer.appendChild(el);
-      el._anim = anim;
-      els.push(el);
+      return el;
     });
+    void this.tileLayer.offsetWidth; // apply the start positions before moving
 
-    void this.tileLayer.offsetWidth;
-
-    els.forEach(el => {
-      el.style.transition = transition;
-      const a = el._anim;
-      el.style.left = this._left(a.toC) + 'px';
-      el.style.top  = this._top(a.toR) + 'px';
+    tiles.forEach((el, i) => {
+      el.style.transition = `left ${duration}ms ease-in-out, top ${duration}ms ease-in-out`;
+      el.style.left = cellOffset(animations[i].toC);
+      el.style.top = cellOffset(animations[i].toR);
     });
 
     setTimeout(() => {
-      if (this.animId !== myId) return;
-      this.setBoard(finalBoard, { merges, spawn: spawnPos });
-    }, dur + 10);
+      if (this.animId === myId) this.setBoard(finalBoard, { merges, spawn });
+    }, duration + 10);
   }
 }
