@@ -12,7 +12,8 @@ Conv2d  16 → 128, kernel 2           → (batch, 128, 3, 3) + LayerNorm + ReLU
 Conv2d 128 → 128, kernel 2           → (batch, 128, 2, 2) + LayerNorm + ReLU
 Conv2d 128 → 128, kernel 2, pad 1    → (batch, 128, 3, 3) + LayerNorm + ReLU
 Flatten                               → (batch, 1152)
-Value:  NoisyLinear 1152 → 128 → 64 → N quantiles (N = 1 without QR-DQN)
+Value:  NoisyLinear 1152 → 128 → 64 → N quantiles (N = 1 without QR-DQN),
+        or 16 outputs with value_target="tile_chances" (see tile_chances.py)
 
 NoisyNets (Fortunato et al., 2018): FC weights are μ + σ·ε with learned σ,
 giving state-dependent exploration. In eval() mode the noise is off.
@@ -30,6 +31,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+import tile_chances
 from config import Config
 
 
@@ -145,6 +147,7 @@ class DQN(nn.Module):
 
     use_noisy_nets=True → NoisyLinear layers, no dropout.
     use_qr_dqn=True     → N quantile outputs instead of one value.
+    value_target="tile_chances" → one logit per tile plus the points to come.
     """
 
     def __init__(self, cfg: Config | None = None):
@@ -165,7 +168,8 @@ class DQN(nn.Module):
         )
         conv_out_size = cfg.conv_filters * 3 * 3  # 1152
 
-        self.num_quantiles = cfg.num_quantiles if cfg.use_qr_dqn else 1
+        predicts_tiles = cfg.value_target == "tile_chances"
+        self.num_quantiles = cfg.num_quantiles if cfg.use_qr_dqn and not predicts_tiles else 1
 
         use_noisy = cfg.use_noisy_nets
         if use_noisy:
@@ -181,8 +185,15 @@ class DQN(nn.Module):
         layers += [make_linear(cfg.fc_hidden, cfg.fc_hidden_2), nn.ReLU()]
         if not use_noisy:
             layers.append(nn.Dropout(cfg.fc_dropout))
-        layers.append(make_linear(cfg.fc_hidden_2, self.num_quantiles))
+        layers.append(make_linear(cfg.fc_hidden_2, tile_chances.OUTPUTS if predicts_tiles else self.num_quantiles))
         self.value_stream = nn.Sequential(*layers)
+        if predicts_tiles:
+            # Start from the same small chances and zero points on every board
+            last = layers[-1]
+            weight, bias = (last.weight_mu, last.bias_mu) if use_noisy else (last.weight, last.bias)
+            nn.init.zeros_(weight)
+            nn.init.zeros_(bias)
+            bias.data[:tile_chances.TILES] = tile_chances.START_LOGIT
 
         # Quantile midpoints τ̂ᵢ = (2i+1)/(2N)
         if self.num_quantiles > 1:
@@ -190,7 +201,7 @@ class DQN(nn.Module):
             self.register_buffer("taus", (2 * taus + 1) / (2 * self.num_quantiles))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """(batch, 16, 4, 4) → (batch, N) quantiles, or (batch, 1) without QR."""
+        """(batch, 16, 4, 4) → (batch, N) outputs: quantiles, one value, or tile chances."""
         features = self._conv_as_matmul(x) if x.device.type == "cpu" else self.conv(x)
         return self.value_stream(features.flatten(start_dim=1))
 

@@ -73,6 +73,8 @@ def board_quality(boards_log2: torch.Tensor, cfg) -> torch.Tensor:
     """
     n = boards_log2.shape[0]
     device = boards_log2.device
+    if not (cfg.shape_order_weight or cfg.shape_corner_weight or cfg.shape_dominance_weight):
+        return torch.zeros(n, device=device)
     b = boards_log2.float()
     zeros = torch.zeros(n, device=device)
 

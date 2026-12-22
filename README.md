@@ -4,6 +4,8 @@ A deep reinforcement learning agent for 2048, plus a web app where you can watch
 
 The agent learns the value of **afterstates** (the board after a move, before the random tile appears) with a small CNN, using Double DQN, n-step returns, prioritized replay, distributional (QR-DQN) outputs and NoisyNets exploration. It also gets human help: a potential function that favours the "biggest tile in the top-right corner" strategy, and two hand-written move rules (avoid DOWN; favour UP and RIGHT).
 
+There is also a [hint-free version](#hint-free-version) without any of that help. It learns the chance of reaching each tile. It has not had a full training run yet.
+
 ## Results
 
 Measured with `evaluate.py` on seeded games with exploration noise off. The deployed network is `checkpoint/model.pt` (the final v10 weights).
@@ -43,6 +45,10 @@ python train.py --run-dir runs/v11                  # train (Ctrl+C saves; --res
 ```
 
 ```bash
+python train.py --run-dir runs/hint-free --preset hint-free   # train without strategy hints
+```
+
+```bash
 python plot.py runs/v11/training_stats.json
 ```
 
@@ -61,6 +67,7 @@ fast_game.py     compiled engine used for training: one 64-bit integer per board
 gpu_game.py      tensor engine: 65,536-entry row lookup tables, used by policy.py
 rewards.py       move rewards, corner-strategy potential Φ, move-rule prior
 model.py         afterstate value CNN, NoisyLinear, one-hot encoding
+tile_chances.py  hint-free version: chance of reaching each tile, its targets and loss
 policy.py        greedy move selection (depth 0 / 1-ply lookahead) used by eval, replays, web
 agent.py         replay buffer, n-step targets, TD update, checkpoints
 train.py         training loop (writes runs/<name>/)
@@ -97,6 +104,24 @@ with a* chosen by the online network under the same rules (Double DQN). The loss
 **Corner strategy.** V(x) = net(x) + Φ(x), where Φ rewards a top row ordered left to right, the largest tile at the top-right corner, and the top row holding the largest tiles. Adding a fixed potential to the value is equivalent to potential-based reward shaping: it changes how fast good play is found, not which policy is optimal.
 
 **Lookahead (depth 1).** For each legal move, average over every possible spawn (each empty cell × {2 at 90%, 4 at 10%}) the value of the best reply, then add the move's own reward. Up to a few hundred network evaluations per move, batched into one forward pass.
+
+## Hint-free version
+
+`--preset hint-free` switches off every setting that tells the agent how to play: the corner potential, the UP-merge bonus, the DOWN block and the UP/RIGHT bias (also in random exploration). The code refuses to train this version with any of them on.
+
+Instead of one value, the network has an output for each tile from 2 to 32768: the chance that the game ever reaches it. One more output predicts the points still to come. A move is scored by
+
+```
+score(s, a) = Σ_k P(tile 2^k is ever reached | x(s, a)) + points_share · (points of the move + points to come, in thousands)
+```
+
+- **Every tile counts from the first move.** The sum is the expected number of tile sizes the game will reach, and 2048 is not a stopping point.
+- **A small share of points** (20,000 points = one tile size) gives guidance while the next tile is far away. In exact calculations on a 3×3 board, tile chances alone did badly on the rarest tile, and a small share of points mostly fixed that.
+- **Nothing is discounted.** A tile that has been reached counts as certain, so the network only learns about bigger ones.
+
+The rest is the same DQN: Double DQN, 5-step returns, prioritized replay, noisy layers, target network and the same learning settings. The formulas are in `tile_chances.py`, and `tests/test_tile_chances.py` checks them against slow code written straight from the definitions.
+
+Two more presets leave out one half of the score, for a fair comparison: `hint-free-points-only` and `hint-free-tiles-only`. All three stop after 12 million moves (the length of the v10 run) instead of a number of games, because better players play longer games. `--moves` changes that and stretches the learning-rate decay to match. Compare them with `evaluate.py` on the rates for 1024, 2048 and 4096; 256 says little, since a fixed order of moves reaches it in half of all games.
 
 ## Training speed
 
@@ -157,9 +182,12 @@ Everything is in `config.py`. The settings most worth experimenting with:
 | `block_down`, `move_bias_strength` | True, 2.0 | hand-written move rules |
 | `shape_*_weight` | 1.0 / 0.5 / 0.5 | corner-strategy potential |
 | `lr_schedule`, `lr_total_steps` | cosine, 1.5M | learning-rate decay |
-| `num_episodes`, `eval_games` | 12,500, 30 | run length; evaluation games per checkpoint |
+| `num_episodes`, `max_moves` | 12,500, no limit | run length in games and in moves |
+| `eval_games` | 30 | evaluation games per checkpoint |
+| `value_target` | `afterstate` | `tile_chances` is the hint-free version (use a preset) |
+| `learn_tiles`, `points_share` | True, 1.0 | hint-free version only: the two halves of the score |
 
-`train.py` takes `--run-dir`, `--resume`, `--episodes`, `--seed`, `--device` and `--wandb`.
+`train.py` takes `--run-dir`, `--preset`, `--resume`, `--episodes`, `--moves`, `--seed`, `--device` and `--wandb`. `--resume` keeps the run's own settings and length unless `--episodes` or `--moves` is given.
 
 ## Web app
 

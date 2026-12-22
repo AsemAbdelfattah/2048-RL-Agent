@@ -184,11 +184,11 @@ def test_td_target_follows_the_playing_rules(rng):
         r = all_action_rewards(torch.from_numpy(scores), cfg)
         for i in range(n):
             x = torch.from_numpy(unpack(after[i]))
-            v = agent._value_quantiles(agent.online_net, x).mean(1)
+            v = reference.value_quantiles(agent.online_net, x, cfg).mean(1)
             best = int((r[i] + cfg.gamma * v + action_prior(legal[i:i + 1], cfg)[0]).argmax())
             if legal[i].sum() > 1:
                 assert best != 2 or legal[i, [0, 1, 3]].sum() == 0
-            expected = r[i, best] + cfg.gamma * agent._value_quantiles(agent.target_net, x[best:best + 1])[0]
+            expected = r[i, best] + cfg.gamma * reference.value_quantiles(agent.target_net, x[best:best + 1], cfg)[0]
             assert torch.allclose(targets[i], cfg.gamma * expected, atol=1e-5)   # γ^(n-1), n=2
 
 

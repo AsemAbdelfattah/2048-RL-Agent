@@ -21,6 +21,10 @@ V(x) = net(x) + Φ(x), where Φ is the corner-strategy potential from
 rewards.py. Adding a fixed potential to the value is equivalent to
 potential-based reward shaping.
 
+With value_target="tile_chances" the network instead predicts the chance of
+ever reaching each tile, and there are no rules and no Φ: see tile_chances.py.
+Everything below is shared by both versions.
+
 Other components: Double DQN (online net picks the bootstrap move, target
 net values it), n-step returns, prioritized replay (SumTree), QR-DQN
 quantile Huber loss, NoisyNets exploration, Polyak target updates.
@@ -44,6 +48,7 @@ import torch.nn as nn
 from numba import njit
 from torch.optim.lr_scheduler import LambdaLR
 
+import tile_chances
 from config import Config
 from fast_game import FastGame2048, expand, unpack
 from model import DQN, encode_boards_gpu_log2, resample_noise
@@ -351,9 +356,10 @@ class DQNAgent:
 
     def __init__(self, cfg: Config | None = None):
         self.cfg = cfg or Config()
-        if self.cfg.value_target != "afterstate":
-            raise ValueError("Training supports value_target='afterstate' only; "
-                             "'legacy' exists to evaluate old checkpoints.")
+        self.cfg.check()
+        if self.cfg.value_target == "legacy":
+            raise ValueError("value_target='legacy' exists to evaluate old checkpoints, not to train.")
+        self.predicts_tiles = self.cfg.value_target == "tile_chances"
 
         if self.cfg.device == "auto":
             if torch.backends.mps.is_available():
@@ -413,10 +419,11 @@ class DQNAgent:
 
     # ── Values ───────────────────────────────────────────────────
 
-    def _value_quantiles(self, net: DQN, afterstates_log2: torch.Tensor) -> torch.Tensor:
-        """net(x) + Φ(x) per quantile: (B, 4, 4) → (B, N)."""
-        encoded = encode_boards_gpu_log2(afterstates_log2, self.cfg.num_channels)
-        return net(encoded) + board_quality(afterstates_log2, self.cfg).unsqueeze(1)
+    def _network_score(self, outputs: torch.Tensor, afterstates_log2: torch.Tensor) -> torch.Tensor:
+        """The network's part of a move's score, (B,), from its outputs for the afterstates."""
+        if self.predicts_tiles:
+            return tile_chances.score(outputs, afterstates_log2, self.cfg)
+        return self.cfg.gamma * outputs.mean(dim=1)
 
     # ── Acting (training) ────────────────────────────────────────
 
@@ -430,21 +437,24 @@ class DQNAgent:
         n = len(game.boards)
         legal_masks = torch.from_numpy(game.legal).float()
         afterstates = torch.from_numpy(unpack(game.afterstates))
-        rewards = all_action_rewards(torch.from_numpy(game.merge_scores), cfg)
+        rewards = cfg.points_share * all_action_rewards(torch.from_numpy(game.merge_scores), cfg)
 
         self.acting_net.reset_noise()
-        v = self._value_quantiles(self.acting_net, afterstates)
-        q = rewards + cfg.gamma * v.mean(dim=1).reshape(n, 4)
+        outputs = self.acting_net(encode_boards_gpu_log2(afterstates, cfg.num_channels))
+        scores = self._network_score(outputs, afterstates) + cfg.gamma * board_quality(afterstates, cfg)
+        q = rewards + scores.reshape(n, 4)
         greedy = (q + action_prior(legal_masks, cfg)).argmax(dim=1)
         if cfg.use_noisy_nets:
             return greedy.numpy()
 
-        # ε-greedy: random legal move, DOWN only if forced, UP/RIGHT ×3
+        # ε-greedy: random legal move; with the move rules on, DOWN only if
+        # forced and UP/RIGHT ×3
         weights = legal_masks.clone()
         if cfg.block_down:
             others = weights[:, [0, 1, 3]].sum(dim=1) > 0
             weights[:, 2] = torch.where(others, torch.zeros_like(weights[:, 2]), weights[:, 2])
-        weights[:, :2] *= 3.0
+        if cfg.move_bias_strength:
+            weights[:, :2] *= 3.0
         weights = weights / weights.sum(dim=1, keepdim=True).clamp(min=1e-8)
         random_moves = torch.multinomial(weights, 1).squeeze(1)
         explore = torch.rand(n) < self.epsilon
@@ -487,8 +497,8 @@ class DQNAgent:
         boards = torch.from_numpy(unpack(np.concatenate([afterstates, next_after.ravel()])))
 
         potential = board_quality(boards, cfg)
-        next_value = (all_action_rewards(torch.from_numpy(merge_scores), cfg)
-                      + cfg.gamma * potential[batch:].reshape(batch, 4))
+        rewards = all_action_rewards(torch.from_numpy(merge_scores), cfg)
+        next_potential = cfg.gamma * potential[batch:].reshape(batch, 4)
         prior = action_prior(legal, cfg)
         scale = cfg.gamma ** (cfg.n_step_returns - 1) * (1.0 - torch.as_tensor(dones, dtype=torch.float32))
         returns = torch.as_tensor(returns, dtype=torch.float32)
@@ -501,8 +511,8 @@ class DQNAgent:
         padding = np.full(-len(candidates) % 128, candidates[0])
 
         numbers = torch.cat([
-            next_value + prior,
-            returns[:, None] + scale[:, None] * next_value,
+            cfg.points_share * rewards + next_potential + prior,
+            returns[:, None] + scale[:, None] * (rewards + next_potential),
             (scale * cfg.gamma)[:, None],
             potential[:batch, None],
             torch.as_tensor(weights, dtype=torch.float32)[:, None],
@@ -517,21 +527,27 @@ class DQNAgent:
 
     @torch.no_grad()
     def td_targets(self, batch: Batch) -> torch.Tensor:
-        """n-step targets (B, N) for V(x_t); the batch must be on the training device."""
+        """n-step targets (B, N) for the outputs at x_t; the batch must be on the training device."""
         numbers, candidates = batch.numbers, batch.candidates
         size = len(numbers)
         next_boards = batch.boards[size:]
         rows = torch.arange(size, device=numbers.device)
 
-        values = self.online_net(encode_boards_gpu_log2(next_boards[candidates], self.cfg.num_channels))
+        playable = next_boards[candidates]
+        outputs = self.online_net(encode_boards_gpu_log2(playable, self.cfg.num_channels))
         q = torch.full((4 * size,), float("-inf"), device=numbers.device)
         q[candidates] = (numbers[:, MOVE_SCORE].reshape(-1)[candidates]
-                         + self.cfg.gamma * values.mean(dim=1))
+                         + self._network_score(outputs, playable))
         best = q.reshape(size, 4).argmax(dim=1)
 
         chosen = next_boards[4 * rows + best]
-        quantiles = self.target_net(encode_boards_gpu_log2(chosen, self.cfg.num_channels))
-        return numbers[:, MOVE_TARGET][rows, best].unsqueeze(1) + numbers[:, BOOT_SCALE] * quantiles
+        outputs = self.target_net(encode_boards_gpu_log2(chosen, self.cfg.num_channels))
+        base, scale = numbers[:, MOVE_TARGET][rows, best], numbers[:, BOOT_SCALE]
+        if self.predicts_tiles:
+            # A finished game has no moves, so `chosen` is its final board; and
+            # nothing is discounted, so scale is 1 or, when done, 0.
+            return tile_chances.targets(outputs, chosen, base, scale[:, 0])
+        return base.unsqueeze(1) + scale * outputs
 
     def prepare_next_batch(self):
         """Sample the next mini-batch now (useful while the GPU is still busy)."""
@@ -555,16 +571,20 @@ class DQNAgent:
 
         resample_noise(self._noisy_layers)
         targets = self.td_targets(on_device)
-        encoded = encode_boards_gpu_log2(on_device.boards[:size], cfg.num_channels)
-        quantiles = self.online_net(encoded)
+        afterstates = on_device.boards[:size]
+        outputs = self.online_net(encode_boards_gpu_log2(afterstates, cfg.num_channels))
 
         with torch.no_grad():
-            taus = self.online_net.taus if self.online_net.num_quantiles > 1 else None
-            grad, td_errors, loss = quantile_huber(
-                quantiles + numbers[:, POTENTIAL], targets, taus, numbers[:, WEIGHT])
+            if self.predicts_tiles:
+                grad, td_errors, loss = tile_chances.loss(
+                    outputs, targets, afterstates, numbers[:, WEIGHT], cfg)
+            else:
+                taus = self.online_net.taus if self.online_net.num_quantiles > 1 else None
+                grad, td_errors, loss = quantile_huber(
+                    outputs + numbers[:, POTENTIAL], targets, taus, numbers[:, WEIGHT])
         flat_grad = self._online_flat.grad
         flat_grad.zero_()
-        quantiles.backward(grad)
+        outputs.backward(grad)
         flat_grad.mul_((cfg.max_grad_norm / (flat_grad.norm() + 1e-6)).clamp(max=1.0))
         self.optimizer.step()
         self.scheduler.step()

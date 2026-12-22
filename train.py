@@ -4,6 +4,7 @@ Training loop for the 2048 afterstate agent.
 Run:  python train.py                              # new run in runs/<timestamp>/
       python train.py --run-dir runs/v11           # named run
       python train.py --run-dir runs/v11 --resume  # continue the latest checkpoint
+      python train.py --run-dir runs/v11 --preset hint-free  # no strategy hints (tile_chances.py)
       python train.py --episodes 500 --wandb       # override length, log to Weights & Biases
 
 Stop:  Ctrl+C (saves a checkpoint before exiting)
@@ -38,7 +39,7 @@ if torch.cuda.is_available():
     torch.backends.cuda.matmul.allow_tf32 = True
 
 from agent import DQNAgent
-from config import Config
+from config import PRESETS, Config
 from fast_game import FastGame2048, unpack
 from game import ACTION_NAMES, Game2048
 from replay import record_replay
@@ -328,7 +329,7 @@ def _handle_episode_end(
             tqdm.write(
                 f"  → Eval ({ev['games']} games, no noise): mean {ev['mean_score']:.0f} "
                 f"± {ev['sem']:.0f} | median {ev['median_score']:.0f} | "
-                f"≥2048 {ev['rates']['2048']:.0%} | ≥4096 {ev['rates']['4096']:.0%}"
+                f"≥1024 {ev['rates']['1024']:.0%} | ≥2048 {ev['rates']['2048']:.0%} | ≥4096 {ev['rates']['4096']:.0%}"
             )
             if wandb is not None:
                 wandb.log({"eval_mean_score": ev["mean_score"],
@@ -362,6 +363,7 @@ def _prepare_run_dir(cfg: Config, run_dir: Path, resume: bool) -> Config:
             raise SystemExit(f"--resume: {config_path} not found")
         saved = Config.from_dict(json.loads(config_path.read_text()))
         saved.num_episodes = cfg.num_episodes  # allow extending a run
+        saved.max_moves = cfg.max_moves
         cfg = saved
     else:
         if (run_dir / "checkpoints").exists() and any((run_dir / "checkpoints").iterdir()):
@@ -436,11 +438,20 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
     if remaining <= 0:
         print(f"Already completed {start_episode}/{cfg.num_episodes} episodes; pass --episodes to extend.")
         return
+    if cfg.max_moves and agent.total_steps >= cfg.max_moves:
+        print(f"Already played {agent.total_steps:,}/{cfg.max_moves:,} moves; pass --moves to extend.")
+        return
 
-    print(f"\nTraining episodes {start_episode + 1} → {cfg.num_episodes} ({remaining} remaining)")
+    if cfg.max_moves:
+        print(f"\nTraining for {cfg.max_moves - agent.total_steps:,} moves "
+              f"(at most {remaining:,} games), starting at game {start_episode + 1}")
+    else:
+        print(f"\nTraining episodes {start_episode + 1} → {cfg.num_episodes} ({remaining} remaining)")
     print(f"Learning on: {device} | parallel games: {n_envs} | CPU threads: {torch.get_num_threads()}")
-    print(f"Value target: afterstate | rewards: {cfg.reward_mode}"
+    print(f"Value target: {cfg.value_target} | strategy hints: {', '.join(cfg.hints()) or 'none'}")
+    print(f"Rewards: {cfg.reward_mode}"
           + (f" ×{cfg.reward_scale:g}" if cfg.reward_mode == "linear" else "")
+          + (f" (share {cfg.points_share:g})" if cfg.value_target == "tile_chances" else "")
           + f" | γ={cfg.gamma} | n-step={cfg.n_step_returns}")
     print("Exploration: " + (f"NoisyNets (σ={cfg.noisy_sigma})" if cfg.use_noisy_nets
                              else f"ε {cfg.epsilon_start} → {cfg.epsilon_end} over {cfg.epsilon_decay_steps:,} steps"))
@@ -457,10 +468,13 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
 
     profiler = TrainProfiler(enabled=True, report_every=20_000)
     episode_count = start_episode
-    pbar = tqdm(total=remaining, desc="Training")
+    if cfg.max_moves:
+        pbar = tqdm(total=cfg.max_moves, initial=agent.total_steps, desc="Training", unit="move", unit_scale=True)
+    else:
+        pbar = tqdm(total=remaining, desc="Training")
 
     try:
-        while episode_count < cfg.num_episodes:
+        while episode_count < cfg.num_episodes and not (cfg.max_moves and agent.total_steps >= cfg.max_moves):
             # One move in every game. The GPU is still busy with the update
             # started at the end of the previous iteration.
             profiler.tick("play")
@@ -470,6 +484,8 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
 
             profiler.tick("store")
             agent.store_batch(afterstates, rewards, game.boards, dones)
+            if cfg.max_moves:
+                pbar.update(n_envs)
 
             # Record moves of in-progress games for the top-N replays
             if recording_active:
@@ -508,7 +524,8 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
                     if recording_active and env_histories[idx] is not None:
                         _update_top_replays(top_replays, episode_count, score, max_tile,
                                             env_histories[idx], cfg)
-                    pbar.update(1)
+                    if not cfg.max_moves:
+                        pbar.update(1)
 
                 game.reset(done_indices)
                 if recording_active:
@@ -555,7 +572,8 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
                 agent, start_time, start_episode, evals)
 
     elapsed = time.time() - start_time
-    print(f"\nDone! {cfg.num_episodes} episodes in {elapsed / 60:.1f} minutes. Best training score: {best_score}")
+    print(f"\nDone! {episode_count:,} games, {agent.total_steps:,} moves in {elapsed / 60:.1f} minutes. "
+          f"Best training score: {best_score}")
     print(f"Final checkpoint: {cfg.checkpoint_dir}/dqn_final.pt")
     print(f"Evaluate:  python evaluate.py {cfg.checkpoint_dir}/dqn_final.pt --depth 1")
     print(f"Plot:      python plot.py {cfg.stats_path}")
@@ -567,17 +585,29 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Train the 2048 afterstate agent")
     parser.add_argument("--run-dir", help="output directory (default: runs/<timestamp>)")
     parser.add_argument("--resume", action="store_true", help="continue the latest checkpoint in --run-dir")
+    parser.add_argument("--preset", choices=PRESETS, help="named settings from config.py for a new run")
     parser.add_argument("--episodes", type=int, help="override Config.num_episodes")
+    parser.add_argument("--moves", type=int, help="override Config.max_moves (a new run's learning rate "
+                                                  "then decays over this many moves)")
     parser.add_argument("--seed", type=int, help="override Config.seed")
     parser.add_argument("--device", help="override Config.device (cpu, mps, cuda)")
     parser.add_argument("--wandb", action="store_true", help="log to Weights & Biases")
     args = parser.parse_args()
     if args.resume and not args.run_dir:
         parser.error("--resume needs --run-dir")
+    if args.resume and args.preset:
+        parser.error("--resume keeps the run's own settings; leave out --preset")
 
-    cfg = Config()
+    cfg = Config(**PRESETS.get(args.preset, {}))
+    saved_config = Path(args.run_dir or "") / "config.json"
+    if args.resume and saved_config.exists():
+        cfg = Config.from_dict(json.loads(saved_config.read_text()))  # keep the run's own length
     if args.episodes:
         cfg.num_episodes = args.episodes
+    if args.moves:
+        cfg.max_moves = args.moves
+        if not args.resume:
+            cfg.lr_total_steps = max(1, args.moves // cfg.train_freq)
     if args.seed is not None:
         cfg.seed = args.seed
     if args.device:

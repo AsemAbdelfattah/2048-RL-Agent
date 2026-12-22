@@ -12,8 +12,9 @@ every possible tile spawn after the move and assumes the best reply, which
 costs a few hundred network evaluations per move (~3 ms on one M1 Pro core)
 and plays much better.
 
-Two value formulations are supported (see Config.value_target):
+Three value formulations are supported (see Config.value_target):
   • "afterstate": Q(s,a) = r(s,a) + γ·V(x(s,a))
+  • "tile_chances": Q(s,a) = Σ_k chance of tile 2^k + a share of all points to come
   • "legacy":     Q(s,a) = V(x(s,a))  — the v1–v10 checkpoints
 """
 
@@ -22,6 +23,7 @@ from copy import deepcopy
 import numpy as np
 import torch
 
+import tile_chances
 from config import Config, legacy_config
 from gpu_game import _SCORE_TABLE_NP, _SLIDE_TABLE_NP, compute_afterstates
 from model import DQN, encode_boards_gpu_log2
@@ -32,8 +34,7 @@ SPAWNS = ((1, 0.9), (2, 0.1))  # (log2 tile, probability): a 2 or a 4
 
 class Policy:
     def __init__(self, net: DQN, cfg: Config, device: str | torch.device = "cpu"):
-        if cfg.value_target not in ("afterstate", "legacy"):
-            raise ValueError(f"unknown value_target {cfg.value_target!r}")
+        cfg.check()
         self.net = net
         self.cfg = cfg
         self.device = torch.device(device)
@@ -84,10 +85,18 @@ class Policy:
             out = self.net(encode_boards_gpu_log2(afterstates_log2, self.cfg.num_channels))
         finally:
             self.net.train(was_training)
+        if self.cfg.value_target == "tile_chances":
+            return tile_chances.score(out, afterstates_log2, self.cfg)
         v = out.float().mean(dim=1)
         if self.cfg.value_target == "afterstate":
             v = v + board_quality(afterstates_log2, self.cfg)
         return v
+
+    def _final_values(self, boards_log2: torch.Tensor) -> torch.Tensor:
+        """Value of (N, 4, 4) boards with no legal move → (N,)."""
+        if self.cfg.value_target == "tile_chances":
+            return tile_chances.final_score(boards_log2, self.cfg)
+        return torch.zeros(boards_log2.shape[0], device=self.device)
 
     def _expand(self, boards_log2: torch.Tensor):
         """All 4 afterstates, merge scores and legal masks for (N, 4, 4) boards."""
@@ -104,10 +113,10 @@ class Policy:
         n = boards_log2.shape[0]
         after, scores, legal = self._expand(boards_log2)
         v = self.values(after.reshape(n * 4, 4, 4)).reshape(n, 4)
-        if self.cfg.value_target == "afterstate":
-            q = all_action_rewards(scores, self.cfg) + self.cfg.gamma * v
-        else:
+        if self.cfg.value_target == "legacy":
             q = v
+        else:
+            q = self.cfg.points_share * all_action_rewards(scores, self.cfg) + self.cfg.gamma * v
         return torch.where(legal, q, torch.full_like(q, float("-inf")))
 
     # ── Action selection ─────────────────────────────────────────
@@ -160,11 +169,11 @@ class Policy:
         _, _, legal2 = self._expand(succ)
         best = (q2 + action_prior(legal2.float(), cfg)).argmax(dim=1)
         reply = q2.gather(1, best.unsqueeze(1)).squeeze(1)
-        reply = torch.where(legal2.any(dim=1), reply, torch.zeros_like(reply))  # game over → 0
+        reply = torch.where(legal2.any(dim=1), reply, self._final_values(succ))
 
         expected = torch.zeros(4, device=self.device).index_add_(0, owner_t, probs_t * reply)
-        if cfg.value_target == "afterstate":
-            q = all_action_rewards(scores.unsqueeze(0), cfg)[0] + cfg.gamma * expected
+        if cfg.value_target != "legacy":
+            q = cfg.points_share * all_action_rewards(scores.unsqueeze(0), cfg)[0] + cfg.gamma * expected
         else:
             # Legacy values include the reward of the move that produced them,
             # so the step reward here is the one those runs trained on:
