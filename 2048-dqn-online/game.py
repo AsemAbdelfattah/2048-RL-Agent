@@ -19,8 +19,10 @@ ACTION_NAMES = ["Up", "Right", "Down", "Left"]
 
 
 class Game2048:
-    def __init__(self, size: int = 4):
+    def __init__(self, size: int = 4, rng: np.random.RandomState | None = None):
+        """rng: optional RandomState for reproducible tile spawns (default: global np.random)."""
         self.size = size
+        self.rng = rng if rng is not None else np.random
         self.board = np.zeros((size, size), dtype=np.int64)
         self.score = 0
 
@@ -56,8 +58,8 @@ class Game2048:
             new_board, merge_score = self._move(self.board, action)
 
         # If the board didn't change, the move was illegal.
-        # We still return the unchanged board; the *agent* should avoid
-        # picking illegal moves via masking (see agent.py).
+        # We still return the unchanged board; the policy never picks
+        # illegal moves (see rewards.action_prior).
         board_changed = not np.array_equal(new_board, self.board)
 
         if board_changed:
@@ -106,8 +108,8 @@ class Game2048:
             return
         # Flatten, pick a random empty index, convert back to (r, c)
         flat_indices = np.flatnonzero(empty_mask)
-        idx = flat_indices[np.random.randint(empty_count)]
-        self.board.flat[idx] = 2 if np.random.random() < 0.9 else 4
+        idx = flat_indices[self.rng.randint(empty_count)]
+        self.board.flat[idx] = 2 if self.rng.random_sample() < 0.9 else 4
 
     @staticmethod
     def _slide_row_inplace(row):

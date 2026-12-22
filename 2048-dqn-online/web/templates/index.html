@@ -42,8 +42,8 @@
 <section id="demo-mode" class="mode-section" role="tabpanel" aria-labelledby="tab-demo" tabindex="0">
 
   <!-- <div class="sub-tabs">
-    <button class="sub-tab active" onclick="setDemoSubMode('live')">Live AI</button>
-    <button class="sub-tab" onclick="setDemoSubMode('replay')">Saved Replays</button>
+    <button class="sub-tab active" onclick="setDemoSubMode('live', this)">Live AI</button>
+    <button class="sub-tab" onclick="setDemoSubMode('replay', this)">Saved Replays</button>
   </div> -->
 
   <!-- Live AI sub-mode -->
@@ -90,7 +90,7 @@
     <!-- Quantile Distribution Visualization -->
     <div class="quantile-panel" id="quantile-panel">
       <h3 class="quantile-title">AI Decision — Quantile Distributions</h3>
-      <p class="quantile-desc">Each action's 51 quantiles show the distribution of expected future value. The AI picks the action with the highest mean (after bias).</p>
+      <p class="quantile-desc">Each action's 51 quantiles show the distribution of expected future value. The AI looks one move ahead before choosing, so its pick (&#10003;) is not always the action with the highest mean (after bias).</p>
       <div class="quantile-charts" id="quantile-charts" aria-label="Quantile distribution charts for each action"></div>
     </div>
   </div>
@@ -252,6 +252,7 @@
       <div id="learn-rl" class="learn-section">
         <h2>What is Reinforcement Learning?</h2>
         <p>Reinforcement learning is how this AI learned to play 2048. No moves were hardcoded, but we shaped its learning with carefully designed rewards. It works like learning to ride a bike: try something, see what happens, adjust &mdash; with a coach giving guidance on what "good" looks like.</p>
+        <p>It did get some human help. It starts out preferring the classic &ldquo;biggest tile in the top-right corner&rdquo; layout, and two hand-written rules steer every move (see <em>Reward Shaping &amp; Strategy</em> below).</p>
         <p>The agent interacts with the game in a loop: it observes the board (state), chooses a direction to swipe (action), receives points for merging tiles (reward), and sees the new board. Over thousands of games, it learns which moves lead to higher scores.</p>
         <p>What makes RL different from supervised learning is that there's no dataset of correct moves. Nobody told the agent "when you see this board, swipe left." Instead, it discovers strategies entirely through trial and error &mdash; playing over 200,000 games against itself, gradually building an intuition for which board positions are promising and which are dead ends.</p>
 
@@ -360,7 +361,8 @@ Example:
           <div class="arch-block output">Output<br><span class="arch-dim">51 quantiles</span></div>
         </div>
 
-        <p>The output is 51 numbers, not one &mdash; representing the full distribution of possible future scores (more on this below). The action with the highest average value wins.</p>
+        <p>The output is 51 numbers, not one &mdash; representing the full distribution of possible future scores (more on this below). The move whose resulting board has the highest average value wins.</p>
+        <p>On this site the AI also looks one move ahead: for each move it considers every tile that could appear next and assumes its own best reply. With the same network, that lifts its average score from about 18,600 to 30,800 and its chance of reaching 2048 from 37% to 70%.</p>
       </div>
 
       <!-- Section 4: Key Innovations -->
@@ -411,7 +413,8 @@ Afterstate:   Board + Action  &rarr;  Slide/Merge  &rarr;  Afterstate  &rarr;  V
             <button class="accordion-header" onclick="toggleAccordion(this)" aria-expanded="false" aria-controls="acc-reward">Reward Shaping &amp; Strategy</button>
             <div class="accordion-body" id="acc-reward" role="region">
               <p>The agent receives bonus rewards for following the "snake" strategy that expert human players use: keep the largest tile in the top-right corner, with the top row sorted in ascending order.</p>
-              <p>This is implemented as a potential-based shaping function &Phi;(s) that doesn't change the optimal policy but dramatically accelerates discovery of good strategies. DOWN moves are blocked unless they're the only option.</p>
+              <p>This is implemented as a potential-based shaping function &Phi;(s) that doesn't change the optimal policy but dramatically accelerates discovery of good strategies.</p>
+              <p>Two hand-written rules are also applied to every move: DOWN is only used when nothing else is legal, and UP and RIGHT get a small bonus. They matter a lot &mdash; the same network without them averages about 8,500 points instead of 18,600.</p>
             </div>
           </div>
         </div>
@@ -420,7 +423,8 @@ Afterstate:   Board + Action  &rarr;  Slide/Merge  &rarr;  Afterstate  &rarr;  V
       <!-- Section 5: Training Journey -->
       <div id="learn-journey" class="learn-section">
         <h2>The Training Journey</h2>
-        <p>This agent was built iteratively through 10 versions, each addressing weaknesses discovered during training. Click a bar to see what changed.</p>
+        <p>This agent was built iteratively through 10 versions, each addressing weaknesses discovered during training. Bars show the average score during training, with exploration noise on. Click a bar to see what changed.</p>
+        <p><strong>Measured without exploration</strong> (500 seeded games), the final network averages <strong>18,646</strong> points and reaches 2048 in <strong>37%</strong> of games; with the one-move lookahead used on this site (120 games), <strong>30,847</strong> points and <strong>70%</strong>.</p>
 
         <div class="version-chart">
           <canvas id="version-canvas" height="280" role="img" aria-label="Bar chart showing average scores across training versions. Click a bar to see version details."></canvas>

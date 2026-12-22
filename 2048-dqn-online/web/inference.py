@@ -1,97 +1,33 @@
 """
-Lightweight inference-only agent for the 2048 DQN web app.
+Inference wrapper for the web app: loads a checkpoint once and picks moves.
 
-Loads only the online network — no replay buffer, optimizer, or target net.
-Memory footprint: ~2.4MB checkpoint + PyTorch runtime.
+The move rules and lookahead live in policy.py and are shared with
+evaluate.py, so the web AI plays exactly like the measured one.
 """
 
-import sys
 import os
+import sys
 
 import numpy as np
 import torch
 
-# Add parent dir so we can import game/model/config
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from config import Config
-from model import DQN, encode_boards_batch_fast
-from game import Game2048
+from policy import Policy  # noqa: E402
+
+# Requests are served by several threads; keep torch from oversubscribing cores.
+torch.set_num_threads(max(1, min(2, os.cpu_count() or 1)))
 
 
 class InferenceAgent:
-    def __init__(self, checkpoint_path: str):
-        self.cfg = Config()
-        self.cfg.device = "cpu"
-        self.device = torch.device("cpu")
+    def __init__(self, checkpoint_path: str, depth: int = 1):
+        self.policy = Policy.load(checkpoint_path, device="cpu")
+        self.depth = depth
 
-        self.online_net = DQN(self.cfg).to(self.device)
-        self.online_net.eval()
+    def select_action(self, board: np.ndarray) -> int:
+        """Best move for a raw 4×4 board, or -1 if no move is legal."""
+        return self.policy.select_action(board, depth=self.depth)
 
-        checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
-        self.online_net.load_state_dict(checkpoint["online_net"])
-        print(f"Loaded inference model from {checkpoint_path}")
-
-    def select_action(self, board: np.ndarray, legal_actions: list[int]) -> int:
-        """Choose an action using afterstate V-network evaluation."""
-        result = self.select_action_detailed(board, legal_actions)
-        return result["action"]
-
-    def select_action_detailed(self, board: np.ndarray, legal_actions: list[int]) -> dict:
-        """Choose an action and return quantile distributions for all evaluated actions."""
-        # Filter out DOWN unless it's the only legal move
-        no_down = [a for a in legal_actions if a != 2]
-        pool = no_down if no_down else legal_actions
-
-        # Compute afterstates for each legal action
-        afterstate_boards = []
-        valid_actions = []
-        for a in pool:
-            afterstate, _score = Game2048._move(board, a)
-            if not np.array_equal(afterstate, board):
-                afterstate_boards.append(afterstate)
-                valid_actions.append(a)
-
-        if not afterstate_boards:
-            return {"action": pool[0], "quantiles": {}, "values": {}}
-
-        # Batch encode and forward through V-network
-        states_t = encode_boards_batch_fast(
-            np.array(afterstate_boards), self.cfg.num_channels
-        ).to(self.device)
-
-        with torch.no_grad():
-            raw_v = self.online_net(states_t)  # shape: (N, 51) for QR-DQN
-            if raw_v.dim() == 2 and raw_v.shape[1] > 1:
-                values = raw_v.mean(dim=1)  # QR-DQN: mean over quantiles
-                quantiles_data = raw_v.cpu().numpy().tolist()
-            else:
-                values = raw_v.squeeze(1)
-                quantiles_data = [[v] for v in raw_v.cpu().numpy().tolist()]
-
-        # Build quantiles dict (action -> list of 51 quantile values)
-        quantiles = {}
-        mean_values = {}
-        for i, a in enumerate(valid_actions):
-            quantiles[a] = quantiles_data[i]
-            mean_values[a] = float(values[i].item())
-
-        # Apply directional bias for UP/RIGHT
-        bias = self.cfg.move_bias_strength
-        for i, a in enumerate(valid_actions):
-            if bias > 0 and a in (0, 1):
-                values[i] += bias
-
-        chosen = valid_actions[int(values.argmax().item())]
-
-        # Include biased values for display
-        biased_values = {}
-        for i, a in enumerate(valid_actions):
-            biased_values[a] = float(values[i].item())
-
-        return {
-            "action": chosen,
-            "quantiles": quantiles,
-            "values": mean_values,
-            "biased_values": biased_values,
-        }
+    def explain(self, board: np.ndarray) -> dict:
+        """The network's prediction for each move, for the charts (see Policy.explain)."""
+        return self.policy.explain(board)

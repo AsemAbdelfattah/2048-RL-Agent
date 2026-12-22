@@ -1,8 +1,13 @@
 """
-Flask server for the 2048 DQN interactive web app.
+Flask server for the 2048 agent web app.
 
-Run:  python app.py
-      python app.py --port 3000
+Run:  python web/app.py                         # production server (waitress), port 5000
+      python web/app.py --port 3000 --depth 0   # faster, weaker AI (no lookahead)
+      python web/app.py --checkpoint runs/v11/checkpoints/dqn_final.pt --replays runs/v11/replays
+      python web/app.py --dev                   # Flask debug server with auto-reload
+
+Environment variables (used when imported by another WSGI server):
+    CHECKPOINT_PATH, REPLAY_DIR, AI_DEPTH, PORT
 """
 
 import argparse
@@ -11,39 +16,103 @@ import os
 import sys
 
 import numpy as np
-from flask import Flask, jsonify, request, send_from_directory, render_template
+from flask import Flask, jsonify, render_template, request, send_from_directory
+from werkzeug.exceptions import BadRequest, HTTPException, NotFound, ServiceUnavailable
 
-# Add parent dir for game/model/config imports
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+WEB_DIR = os.path.dirname(os.path.abspath(__file__))
+ROOT_DIR = os.path.dirname(WEB_DIR)
+sys.path.insert(0, ROOT_DIR)
+sys.path.insert(0, WEB_DIR)
 
-from game import Game2048, ACTION_NAMES
-from inference import InferenceAgent
-from game_session import SessionManager
+from game import ACTION_NAMES  # noqa: E402
+from game_session import SessionManager, legal_actions  # noqa: E402
+from inference import InferenceAgent  # noqa: E402
 
 app = Flask(__name__, static_folder="static", template_folder="templates")
+app.config["MAX_CONTENT_LENGTH"] = 16 * 1024  # requests are a 4×4 board at most
 
-# Globals
+SETTINGS = {
+    "checkpoint": os.environ.get("CHECKPOINT_PATH", os.path.join(ROOT_DIR, "checkpoint", "model.pt")),
+    "replay_dir": os.environ.get("REPLAY_DIR", os.path.join(WEB_DIR, "data", "replays")),
+    "history_path": os.path.join(WEB_DIR, "data", "training_history.json"),
+    "depth": int(os.environ.get("AI_DEPTH", "1")),
+}
+
 _agent: InferenceAgent | None = None
+_agent_error: str | None = None
 _sessions = SessionManager()
 
-REPLAY_DIR = os.path.join(os.path.dirname(__file__), "data", "replays")
-HISTORY_PATH = os.path.join(os.path.dirname(__file__), "data", "training_history.json")
-CHECKPOINT_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "checkpoint", "model.pt")
+VALID_TILES = frozenset([0] + [1 << k for k in range(1, 16)])  # the network encodes up to 32768
 
 
-def _load_agent():
-    global _agent
-    if _agent is not None:
-        return
-    if os.path.isfile(CHECKPOINT_PATH):
-        _agent = InferenceAgent(CHECKPOINT_PATH)
-    else:
-        print(f"WARNING: Checkpoint not found at {CHECKPOINT_PATH}")
-        print("AI moves will fail. Train a model first.")
+def get_agent() -> InferenceAgent | None:
+    """Load the model on first use; None (with _agent_error set) if it can't be."""
+    global _agent, _agent_error
+    if _agent is None and _agent_error is None:
+        path = SETTINGS["checkpoint"]
+        if not os.path.isfile(path):
+            _agent_error = f"Checkpoint not found: {path}"
+        else:
+            try:
+                _agent = InferenceAgent(path, depth=SETTINGS["depth"])
+            except Exception as exc:  # corrupt or incompatible checkpoint
+                _agent_error = f"Could not load {path}: {exc}"
+    return _agent
 
 
-# Load agent at import time so gunicorn workers (with --preload) have it ready
-_load_agent()
+def require_agent() -> InferenceAgent:
+    agent = get_agent()
+    if agent is None:
+        raise ServiceUnavailable(_agent_error or "No model loaded")
+    return agent
+
+
+# gunicorn (the Replit deployment) imports this module instead of calling main().
+# Loading here lets its --preload option share one model between the workers.
+if os.environ.get("SERVER_SOFTWARE", "").startswith("gunicorn"):
+    get_agent()
+
+
+# ── Input validation ──────────────────────────────────────────
+
+def json_body() -> dict:
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise BadRequest("Expected a JSON object body")
+    return data
+
+
+def parse_board(value) -> np.ndarray:
+    """A 4×4 list of ints, each 0 or a power of two from 2 to 32768."""
+    if not (isinstance(value, list) and len(value) == 4
+            and all(isinstance(row, list) and len(row) == 4 for row in value)):
+        raise BadRequest("'board' must be a 4×4 array")
+    for row in value:
+        for v in row:
+            if type(v) is not int or v not in VALID_TILES:
+                raise BadRequest("Tiles must be 0 or powers of two from 2 to 32768")
+    return np.array(value, dtype=np.int64)
+
+
+def parse_action(value) -> int:
+    if type(value) is not int or not 0 <= value <= 3:
+        raise BadRequest("'human_action' must be an integer 0–3 (up, right, down, left)")
+    return value
+
+
+# ── Errors as JSON on /api ────────────────────────────────────
+
+@app.errorhandler(HTTPException)
+def handle_http_error(err: HTTPException):
+    if request.path.startswith("/api/"):
+        return jsonify({"error": err.description}), err.code
+    return err
+
+
+@app.errorhandler(Exception)
+def handle_unexpected(err: Exception):
+    app.logger.exception("Unhandled error on %s", request.path)
+    return jsonify({"error": "Internal server error"}), 500
 
 
 # ── Routes ────────────────────────────────────────────────────
@@ -53,109 +122,111 @@ def index():
     return render_template("index.html")
 
 
-# @app.route("/api/replays")
-# def list_replays():
-#     if os.path.isdir(REPLAY_DIR):
-#         files = sorted(
-#             [f for f in os.listdir(REPLAY_DIR) if f.endswith(".json")],
-#             key=lambda f: int("".join(filter(str.isdigit, f)) or "0"),
-#         )
-#     else:
-#         files = []
-#     return jsonify(files)
-#
-#
-# @app.route("/api/replays/<filename>")
-# def get_replay(filename):
-#     if not filename.endswith(".json"):
-#         return jsonify({"error": "Invalid file"}), 400
-#     return send_from_directory(REPLAY_DIR, filename)
+@app.route("/api/replays")
+def list_replays():
+    replay_dir = SETTINGS["replay_dir"]
+    files = []
+    if os.path.isdir(replay_dir):
+        files = sorted(
+            (f for f in os.listdir(replay_dir) if f.endswith(".json")),
+            key=lambda f: int("".join(filter(str.isdigit, f)) or "0"),
+        )
+    return jsonify(files)
+
+
+@app.route("/api/replays/<filename>")
+def get_replay(filename):
+    if not filename.endswith(".json"):
+        raise BadRequest("Invalid file")
+    return send_from_directory(SETTINGS["replay_dir"], filename)  # rejects path traversal
 
 
 @app.route("/api/move", methods=["POST"])
 def ai_move():
-    if _agent is None:
-        return jsonify({"error": "No model loaded"}), 503
-
-    data = request.get_json()
-    board = np.array(data["board"], dtype=np.int64)
-
-    env = Game2048(size=4)
-    env.board = board.copy()
-    legal_actions = env.get_legal_actions()
-
-    if not legal_actions:
+    agent = require_agent()
+    board = parse_board(json_body().get("board"))
+    legal = legal_actions(board)
+    if not legal:
         return jsonify({"action": -1, "action_name": "Game Over", "legal": []})
-
-    result = _agent.select_action_detailed(board, legal_actions)
-    return jsonify({
-        "action": result["action"],
-        "action_name": ACTION_NAMES[result["action"]],
-        "legal": legal_actions,
-        "quantiles": result["quantiles"],
-        "values": result["values"],
-        "biased_values": result["biased_values"],
-    })
+    action = agent.select_action(board)
+    return jsonify({"action": action, "action_name": ACTION_NAMES[action], "legal": legal,
+                    **agent.explain(board)})
 
 
 @app.route("/api/game/new", methods=["POST"])
 def new_game():
-    if _agent is None:
-        return jsonify({"error": "No model loaded"}), 503
-
-    session = _sessions.create(_agent)
+    session = _sessions.create(require_agent())
     return jsonify(session.get_init_state())
 
 
 @app.route("/api/game/move", methods=["POST"])
 def game_move():
-    data = request.get_json()
-    session_id = data.get("session_id")
-    human_action = data.get("human_action")
-
-    session = _sessions.get(session_id)
+    data = json_body()
+    action = parse_action(data.get("human_action"))
+    session = _sessions.get(data.get("session_id"))
     if session is None:
-        return jsonify({"error": "Session not found"}), 404
-
-    result = session.process_move(human_action)
+        raise NotFound("Game not found or expired — start a new game")
+    result = session.process_move(action)
     if result is None:
-        return jsonify({"error": "Illegal move or game over"}), 400
-
+        raise BadRequest("Illegal move or game over")
     return jsonify(result)
 
 
 @app.route("/api/game/ai-move", methods=["POST"])
 def ai_game_move():
-    data = request.get_json()
-    session_id = data.get("session_id")
-
-    session = _sessions.get(session_id)
+    """Play only the AI's side, for clients that run the human board themselves."""
+    session = _sessions.get(json_body().get("session_id"))
     if session is None:
-        return jsonify({"error": "Session not found"}), 404
-
-    result = session.process_ai_move()
-    return jsonify(result)
+        raise NotFound("Game not found or expired — start a new game")
+    return jsonify(session.process_ai_move())
 
 
 @app.route("/api/training-history")
 def training_history():
-    if os.path.isfile(HISTORY_PATH):
-        with open(HISTORY_PATH) as f:
+    if os.path.isfile(SETTINGS["history_path"]):
+        with open(SETTINGS["history_path"]) as f:
             return jsonify(json.load(f))
     return jsonify({"versions": []})
 
 
+@app.route("/healthz")
+def healthz():
+    return jsonify({"ok": True, "model_loaded": _agent is not None, "depth": SETTINGS["depth"]})
+
+
 # ── Main ──────────────────────────────────────────────────────
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="2048 DQN Web App")
-    parser.add_argument("--port", type=int, default=None)
+def main():
+    parser = argparse.ArgumentParser(description="2048 agent web app")
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", 5000)))
+    parser.add_argument("--checkpoint", default=SETTINGS["checkpoint"])
+    parser.add_argument("--replays", default=SETTINGS["replay_dir"], help="replay JSON directory")
+    parser.add_argument("--depth", type=int, choices=(0, 1), default=SETTINGS["depth"],
+                        help="AI lookahead: 0 = network only, 1 = one ply over tile spawns (default)")
+    parser.add_argument("--threads", type=int, default=8, help="waitress worker threads")
+    parser.add_argument("--dev", action="store_true", default=os.environ.get("FLASK_DEBUG") == "1",
+                        help="use Flask's debug server (also with FLASK_DEBUG=1)")
     args = parser.parse_args()
 
-    port = args.port or int(os.environ.get("PORT", 5000))
+    SETTINGS.update(checkpoint=args.checkpoint, replay_dir=args.replays, depth=args.depth)
+    if get_agent() is not None:
+        print(f"Loaded {args.checkpoint} (lookahead depth {args.depth})")
+    else:
+        print(f"WARNING: {_agent_error}. AI moves will return 503.")
 
-    print(f"\n2048 DQN Web App running at http://0.0.0.0:{port}")
-    print("Press Ctrl+C to stop\n")
+    print(f"\n2048 web app running at http://{args.host}:{args.port}  (Ctrl+C to stop)\n")
+    if args.dev:
+        app.run(host=args.host, port=args.port, debug=True)
+        return
+    try:
+        from waitress import serve
+    except ImportError:
+        print("waitress is not installed (pip install waitress); falling back to Flask's dev server.")
+        app.run(host=args.host, port=args.port, debug=False)
+        return
+    serve(app, host=args.host, port=args.port, threads=args.threads)
 
-    debug = os.environ.get("FLASK_DEBUG", "0") == "1"
-    app.run(host="0.0.0.0", port=port, debug=debug, threaded=True)
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# macOS
+.DS_Store
+
+# Training artifacts (multi-GB; keep out of git)
+runs/
+wandb/
+*.pt
+!checkpoint/model.pt
+training_curves.png
+eval_*.json
+
+# Local Claude Code settings
+**/.claude/settings.local.json
+
+# Historical run folders
+2048 DQN Agent v*/

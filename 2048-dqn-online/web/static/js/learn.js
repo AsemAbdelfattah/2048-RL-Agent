@@ -250,7 +250,7 @@ function drawVersionChart() {
   ctx.fillStyle = '#5a5a7a';
   ctx.font = '11px Inter, sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('Avg Score', 0, 0);
+  ctx.fillText('Avg training score', 0, 0);
   ctx.restore();
 
   // Click handler

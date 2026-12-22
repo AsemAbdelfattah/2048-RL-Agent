@@ -1302,6 +1302,12 @@ input[type="range"]::-webkit-slider-thumb {
   padding: 24px;
 }
 
+@media (pointer: coarse) {
+  .touch-controls {
+    display: flex;
+  }
+}
+
 /* ═══════════════════════════════════════════════════════════
    RESPONSIVE
    ═══════════════════════════════════════════════════════════ */

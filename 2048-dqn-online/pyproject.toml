@@ -1,10 +1,21 @@
 [project]
-name = "2048-dqn-web"
-version = "1.0.0"
+name = "2048-dqn"
+version = "2.0.0"
+description = "Afterstate deep-RL agent for 2048, with a Flask web app"
 requires-python = ">=3.10"
+# Runtime dependencies of the web app (what the deployment installs).
 dependencies = [
     "flask>=3.0",
+    "waitress>=3.0",
     "gunicorn>=22.0",
     "torch>=2.1.0",
     "numpy>=1.24.0",
 ]
+
+[project.optional-dependencies]
+train = ["numba>=0.59", "tqdm>=4.65.0", "matplotlib>=3.7.0"]
+wandb = ["wandb>=0.16"]
+dev = ["pytest>=7.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -38,10 +38,10 @@ function initDemo() {
 
 // ── Sub-mode switching ───────────────────────────────────────
 
-function setDemoSubMode(mode) {
+function setDemoSubMode(mode, tab) {
   demoSubMode = mode;
   document.querySelectorAll('.sub-tab').forEach(t => t.classList.remove('active'));
-  event.target.classList.add('active');
+  if (tab) tab.classList.add('active');
 
   if (mode === 'live') {
     document.getElementById('demo-live').style.display = '';
