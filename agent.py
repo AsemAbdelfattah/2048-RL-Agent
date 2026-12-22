@@ -62,6 +62,7 @@ from model import DQN, encode_boards_gpu_log2, resample_noise
 from rewards import action_prior, all_action_rewards, board_quality
 
 LOSS_EVERY = 100  # train steps between loss read-outs
+GPU_PLAYS_FROM = 64  # parallel games from which MLX picks the moves faster than the CPU
 
 
 # ── Sum Tree (for Prioritized Experience Replay) ─────────────────────
@@ -199,6 +200,32 @@ class ReplayBuffer:
             self.pos, self._max_priority = int(saved["pos"]), float(saved["max_priority"])
             self.tree = SumTree(self.capacity)
             self.tree.batch_update(np.arange(self.size), saved["priorities"])
+
+
+class FreshMoves:
+    """
+    Stands in for the replay memory when replay_buffer_size is 0: transitions
+    wait here until a batch is full, are learned from once, and are gone.
+    """
+
+    def __init__(self):
+        self._waiting: list[tuple[np.ndarray, ...]] = []
+        self._count = 0
+
+    def push(self, afterstates, returns, boot_boards, dones):
+        if len(afterstates):
+            self._waiting.append((afterstates, returns, boot_boards, dones))
+            self._count += len(afterstates)
+
+    def take(self, count: int) -> tuple[np.ndarray, ...]:
+        """The `count` transitions that have waited longest: (afterstates, returns, boot_boards, dones)."""
+        columns = [np.concatenate(column) for column in zip(*self._waiting)]
+        self._waiting = [tuple(c[count:] for c in columns)]
+        self._count -= count
+        return tuple(c[:count] for c in columns)
+
+    def __len__(self) -> int:
+        return self._count
 
 
 # ── N-step returns ───────────────────────────────────────────────────
@@ -426,7 +453,9 @@ class DQNAgent:
         self.optimizer = torch.optim.Adam([self._online_flat], lr=self.cfg.learning_rate)
         self.scheduler = LambdaLR(self.optimizer, lr_lambda=build_lr_lambda(self.cfg))
 
-        self.replay_buffer = ReplayBuffer(self.cfg.replay_buffer_size, alpha=self.cfg.per_alpha)
+        self.learns_once = self.cfg.replay_buffer_size == 0
+        self.replay_buffer = (FreshMoves() if self.learns_once
+                              else ReplayBuffer(self.cfg.replay_buffer_size, alpha=self.cfg.per_alpha))
         self.nstep = NStepBuffer(self.cfg.num_envs, self.cfg.n_step_returns, self.cfg.gamma)
 
         self.total_steps = 0
@@ -474,6 +503,8 @@ class DQNAgent:
         """Exploratory moves (N,) for the current boards of all games."""
         cfg = self.cfg
         n = len(game.boards)
+        if self.mlx and self.mlx.loaded and self.epsilon == 0 and n >= GPU_PLAYS_FROM:
+            return self.mlx.best_moves(unpack(game.afterstates), game.legal)
         legal_masks = torch.from_numpy(game.legal).float()
         afterstates = torch.from_numpy(unpack(game.afterstates))
         rewards = all_action_rewards(torch.from_numpy(game.merge_scores), cfg)
@@ -560,6 +591,9 @@ class DQNAgent:
 
     def _sample_batch(self) -> Batch:
         buf = self.replay_buffer
+        if self.learns_once:
+            size = self.cfg.batch_size
+            return self.make_batch(np.arange(size), *buf.take(size), np.ones(size, np.float32))
         i, weights = buf.sample(self.cfg.batch_size, beta=self.per_beta)
         return self.make_batch(i, buf.afterstates[i], buf.returns[i], buf.boot_boards[i],
                                buf.dones[i], weights)
@@ -684,7 +718,8 @@ class DQNAgent:
             results = results.numpy()
             td_errors, loss = results[:len(indices)], results[-1]
             self._refresh_acting_net()
-        self.replay_buffer.update_priorities(indices, td_errors)
+        if not self.learns_once:
+            self.replay_buffer.update_priorities(indices, td_errors)
         if not with_loss:
             return None
         self.last_loss = float(loss)

@@ -26,6 +26,7 @@ import json
 import os
 import random
 import time
+import uuid
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
@@ -43,13 +44,18 @@ from agent import DQNAgent
 from config import PRESETS, Config
 from fast_game import FastGame2048, reseed, unpack
 from game import ACTION_NAMES, Game2048
+from published import PublishedAgent
 from replay import record_replay
 from rewards import merge_reward, to_raw
 
 
 MEMORY_FILE = "memory.npz"  # in the checkpoint directory
+GAMES_FILE = "games.npz"    # the same, for runs without a memory: the games in progress
+WARM_UP_MOVES = 10_000      # moves per game played without learning when that file is missing
+EVAL_TILES = ("1024", "2048", "4096", "8192", "16384")  # reported after every test
 TOP_N = 5              # number of best-game replays to keep
 TOP_MIN_SCORE = 40_000  # only start tracking once a game reaches this score
+RECORDED_GAMES = 16    # parallel games that are recorded for this; recording is slow
 
 
 # ── Training Loop Profiler ───────────────────────────────────────────
@@ -238,12 +244,31 @@ def _find_latest_checkpoint(checkpoint_dir: str) -> str | None:
     return os.path.join(checkpoint_dir, pts[-1])
 
 
-def _save_checkpoint(agent, cfg, name) -> str:
-    """Save the networks under this name, and the replay memory over the previous one."""
+def _save_checkpoint(agent, cfg, name, game) -> str:
+    """Save the networks under this name, and the replay memory or the games in progress over the previous ones."""
     path = f"{cfg.checkpoint_dir}/{name}.pt"
     agent.save(path)
-    agent.replay_buffer.save(f"{cfg.checkpoint_dir}/{MEMORY_FILE}")
+    if not agent.learns_once:
+        agent.replay_buffer.save(f"{cfg.checkpoint_dir}/{MEMORY_FILE}")
+    else:
+        game.save(f"{cfg.checkpoint_dir}/{GAMES_FILE}")
     return path
+
+
+def _restore_games(agent, cfg, game):
+    """
+    Give a resumed run without a memory games at every stage, as it had before.
+    Learning from new games only, all at the same early stage, makes the network
+    forget the late positions within minutes (8192 in 50% of games became 1%).
+    """
+    path = Path(cfg.checkpoint_dir) / GAMES_FILE
+    if path.exists():
+        game.load(str(path))
+        print("Games in progress restored")
+        return
+    print(f"No {GAMES_FILE} saved with this run: playing {WARM_UP_MOVES:,} moves per game before learning goes on")
+    for _ in tqdm(range(WARM_UP_MOVES), desc="Warming up"):
+        game.reset(np.flatnonzero(game.step(agent.select_actions(game))[2]))
 
 
 def _run_eval(agent, cfg, episode):
@@ -252,7 +277,8 @@ def _run_eval(agent, cfg, episode):
     from policy import Policy
     # On the CPU: fewer games are left with every move, and the GPU prepares new
     # kernels for each batch size, which made this take many times longer.
-    policy = Policy.from_agent_net(agent.acting_net, cfg, device="cpu")
+    # The published network is so large that the GPU wins all the same.
+    policy = agent if cfg.published else Policy.from_agent_net(agent.acting_net, cfg, device="cpu")
     threads = torch.get_num_threads()
     torch.set_num_threads(max(threads, min(4, (os.cpu_count() or 2) - 2)))
     try:
@@ -268,7 +294,7 @@ def _run_eval(agent, cfg, episode):
 def _handle_episode_end(
     episode, score, max_tile, agent, cfg,
     all_scores, all_max_tiles, all_epsilons, all_losses,
-    best_score, start_time, start_episode, evals, wandb,
+    best_score, start_time, start_episode, evals, wandb, game,
 ):
     """Bookkeeping that runs whenever a single environment finishes its game."""
     all_scores.append(score)
@@ -300,7 +326,7 @@ def _handle_episode_end(
 
         # ── Tile milestone rates for wandb ────────────────────
         tile_rates = {}
-        for tile_val in [128, 256, 512, 1024, 2048]:
+        for tile_val in [128, 256, 512, 1024, 2048, 4096, 8192, 16384]:
             count = sum(1 for t in recent_tiles if t >= tile_val)
             tile_rates[f"rate_ge_{tile_val}"] = count / recent
 
@@ -339,18 +365,19 @@ def _handle_episode_end(
 
     # ── Periodic checkpoint ──────────────────────────────────
     if episode % cfg.save_freq == 0:
-        ckpt_path = _save_checkpoint(agent, cfg, f"dqn_ep{episode}")
+        ckpt_path = _save_checkpoint(agent, cfg, f"dqn_ep{episode}", game)
         if cfg.eval_games > 0:
             from evaluate import margin
             ev = _run_eval(agent, cfg, episode)
             evals.append(ev)
             rates = " | ".join(f"≥{tile} {100 * ev['rates'][tile]:.0f}% ±{100 * margin(ev['rates'][tile], ev['games']):.0f}"
-                               for tile in ("1024", "2048", "4096"))
+                               for tile in EVAL_TILES)
             tqdm.write(f"  → Eval ({ev['games']} games, no noise): mean {ev['mean_score']:.0f} "
                        f"± {ev['sem']:.0f} | median {ev['median_score']:.0f} | {rates}")
             if wandb is not None:
-                wandb.log({"eval_mean_score": ev["mean_score"],
-                           "eval_rate_ge_2048": ev["rates"]["2048"]}, step=episode)
+                wandb.log({"eval_mean_score": ev["mean_score"], "eval_median_score": ev["median_score"],
+                           **{f"eval_rate_ge_{tile}": ev["rates"][tile] for tile in EVAL_TILES}},
+                          step=episode)
         _save_stats(cfg, all_scores, all_max_tiles, all_losses,
                     all_epsilons, agent, start_time, episode, evals)
         tqdm.write(f"  → Saved checkpoint: {ckpt_path}")
@@ -370,6 +397,14 @@ def _handle_episode_end(
         )
 
     return best_score
+
+
+def _wandb_id(run_path: Path) -> str:
+    """This run's id on Weights & Biases, kept in its directory so that --resume continues the same run there."""
+    path = run_path / "wandb_id"
+    if not path.exists():
+        path.write_text(uuid.uuid4().hex[:8])
+    return path.read_text().strip()
 
 
 def _prepare_run_dir(cfg: Config, run_dir: Path, resume: bool) -> Config:
@@ -395,6 +430,24 @@ def _prepare_run_dir(cfg: Config, run_dir: Path, resume: bool) -> Config:
     return cfg
 
 
+def with_settings(cfg: Config, settings: list[str]) -> Config:
+    """The config with "name=value" settings applied; values are written as in JSON (0.5, true, "adam" or adam)."""
+    changes = {}
+    for setting in settings:
+        name, _, text = setting.partition("=")
+        if not text or not hasattr(cfg, name) or callable(getattr(cfg, name)):
+            raise ValueError(f"--set {setting}: expected NAME=VALUE with a name from config.py")
+        try:
+            changes[name] = json.loads(text)
+        except json.JSONDecodeError:
+            changes[name] = text
+        if isinstance(getattr(cfg, name), str) != isinstance(changes[name], str):
+            raise ValueError(f"--set {setting}: {name} cannot be {changes[name]!r}")
+    changed = Config.from_dict({**cfg.to_dict(), **changes})
+    changed.check()
+    return changed
+
+
 def train(cfg: Config | None = None, run_dir: str | None = None,
           resume: bool = False, use_wandb: bool = False):
     cfg = cfg or Config()
@@ -416,14 +469,14 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
     wandb = None
     if use_wandb:
         import wandb
-        wandb.init(project="2048-dqn", name=run_path.name, config=cfg.to_dict(),
-                   dir=str(run_path), resume="allow" if resume else None)
+        wandb.init(project="2048-dqn", name=run_path.name, config=cfg.to_dict(), dir=str(run_path),
+                   id=_wandb_id(run_path), resume="allow")
 
-    agent = DQNAgent(cfg)
+    agent = PublishedAgent(cfg) if cfg.published else DQNAgent(cfg)
     # Choosing moves for a few dozen games is fastest on one or two threads;
     # only learning on the CPU gains from more. This leaves most cores free.
     torch.set_num_threads(2 if agent.learns_on != "cpu" else max(1, min(4, (os.cpu_count() or 2) - 2)))
-    game = FastGame2048(n_envs, seed)
+    game = FastGame2048(n_envs, seed, cfg.restart_share)
 
     all_scores: list[float] = []
     all_max_tiles: list[int] = []
@@ -442,7 +495,9 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
         agent.load(ckpt_path)
         print(f"Resumed from {ckpt_path} (env step {agent.total_steps}, train step {agent.train_steps})")
         memory_path = Path(cfg.checkpoint_dir) / MEMORY_FILE
-        if memory_path.exists():
+        if agent.learns_once:
+            _restore_games(agent, cfg, game)
+        elif memory_path.exists():
             agent.replay_buffer.load(str(memory_path))
             print(f"Replay memory restored: {len(agent.replay_buffer):,} moves")
         else:
@@ -517,8 +572,8 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
 
             # Record moves of in-progress games for the top-N replays
             if recording_active:
-                raw_boards = _raw_boards(game.boards)
-                for idx in range(n_envs):
+                raw_boards = _raw_boards(game.boards[:RECORDED_GAMES])
+                for idx in range(min(n_envs, RECORDED_GAMES)):
                     if env_histories[idx] is not None and not dones[idx]:
                         raw = raw_boards[idx]
                         _record_step(env_histories[idx], raw, int(actions[idx]),
@@ -532,6 +587,8 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
                 for idx, raw_board in zip(done_indices, final_boards):
                     if episode_count >= cfg.num_episodes:
                         break
+                    if not game.from_opening[idx]:
+                        continue  # practice from the middle of a game: its score says little
                     max_tile = int(raw_board.max())
                     score = int(game.scores[idx])
                     episode_count += 1
@@ -543,7 +600,7 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
                     best_score = _handle_episode_end(
                         episode_count, score, max_tile, agent, cfg,
                         all_scores, all_max_tiles, all_epsilons, all_losses,
-                        best_score, start_time, start_episode, evals, wandb,
+                        best_score, start_time, start_episode, evals, wandb, game,
                     )
 
                     if not recording_active and score >= TOP_MIN_SCORE:
@@ -558,10 +615,12 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
                 game.reset(done_indices)
                 if recording_active:
                     for idx, raw in zip(done_indices, _raw_boards(game.boards[done_indices])):
-                        env_histories[idx] = _init_game_history(raw)
+                        if idx < RECORDED_GAMES:
+                            env_histories[idx] = _init_game_history(raw)
 
-            if len(agent.replay_buffer) >= min_replay:
-                while agent.total_steps - last_train_step >= cfg.train_freq:
+            if agent.learns_once or len(agent.replay_buffer) >= min_replay:
+                while (len(agent.replay_buffer) >= cfg.batch_size if agent.learns_once
+                       else agent.total_steps - last_train_step >= cfg.train_freq):
                     profiler.tick("prepare_batch")
                     agent.prepare_next_batch()
                     profiler.tick("wait_for_update")
@@ -583,7 +642,7 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
     except KeyboardInterrupt:
         current_ep = episode_count
         print(f"\n\nCtrl+C at episode {current_ep} — saving before exit…")
-        ckpt_path = _save_checkpoint(agent, cfg, f"dqn_ep{current_ep}")
+        ckpt_path = _save_checkpoint(agent, cfg, f"dqn_ep{current_ep}", game)
         _save_stats(cfg, all_scores, all_max_tiles, all_losses, all_epsilons,
                     agent, start_time, episode_count, evals)
         print(f"  → Saved {ckpt_path} and {cfg.stats_path}")
@@ -594,7 +653,7 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
         return
 
     pbar.close()
-    _save_checkpoint(agent, cfg, "dqn_final")
+    _save_checkpoint(agent, cfg, "dqn_final", game)
     _save_stats(cfg, all_scores, all_max_tiles, all_losses, all_epsilons,
                 agent, start_time, episode_count, evals)
 
@@ -618,14 +677,21 @@ if __name__ == "__main__":
                                                   "over this many moves, also when extending a run")
     parser.add_argument("--seed", type=int, help="override Config.seed")
     parser.add_argument("--device", help="override Config.device (cpu, mps, cuda, mlx)")
+    parser.add_argument("--set", nargs="+", default=[], metavar="NAME=VALUE",
+                        help="other settings from config.py for a new run, such as network_width=0.25")
     parser.add_argument("--wandb", action="store_true", help="log to Weights & Biases")
     args = parser.parse_args()
     if args.resume and not args.run_dir:
         parser.error("--resume needs --run-dir")
     if args.resume and args.preset:
         parser.error("--resume keeps the run's own settings; leave out --preset")
+    if args.resume and args.set:
+        parser.error("--resume keeps the run's own settings; leave out --set")
 
-    cfg = Config(**PRESETS.get(args.preset, {}))
+    try:
+        cfg = with_settings(Config(**PRESETS.get(args.preset, {})), args.set)
+    except ValueError as error:
+        parser.error(str(error))
     saved_config = Path(args.run_dir or "") / "config.json"
     if args.resume and saved_config.exists():
         cfg = Config.from_dict(json.loads(saved_config.read_text()))  # keep the run's own length

@@ -26,7 +26,7 @@ import torch
 import board_total
 from config import Config, legacy_config
 from gpu_game import _SCORE_TABLE_NP, _SLIDE_TABLE_NP, compute_afterstates
-from model import DQN, encode_boards_gpu_log2
+from model import DQN, encode_boards_gpu_log2, one_view
 from rewards import action_prior, all_action_rewards, board_quality, to_log2
 
 SPAWNS = ((1, 0.9), (2, 0.1))  # (log2 tile, probability): a 2 or a 4
@@ -76,6 +76,8 @@ class Policy:
 
     def _outputs(self, afterstates_log2: torch.Tensor) -> torch.Tensor:
         """Raw network outputs for (N, 4, 4) log2 afterstates. Noise off."""
+        if self.cfg.one_view:
+            afterstates_log2 = one_view(afterstates_log2)
         was_training = self.net.training
         self.net.eval()
         try:

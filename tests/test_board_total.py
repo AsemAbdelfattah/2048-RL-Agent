@@ -211,7 +211,7 @@ def test_a_finished_game_teaches_exactly_the_marks_it_reached():
 
 # ── No hints, no noise ───────────────────────────────────────────────
 
-@pytest.mark.parametrize("preset", PRESETS)
+@pytest.mark.parametrize("preset", ["hint-free", "hint-free-points"])
 def test_every_direction_is_treated_the_same(preset):
     """With a network that sees no difference, legal moves differ only by their points, if those count."""
     agent = make_agent(preset)

@@ -35,6 +35,8 @@ def why_not(cfg: Config) -> str | None:
         return "needs Apple Silicon and the mlx package"
     if cfg.value_target != "board_total":
         return "only learns value_target='board_total'"
+    if cfg.network != "conv3":
+        return "only knows network='conv3'"
     if cfg.use_noisy_nets or cfg.fc_dropout > 0:
         return "has no NoisyNets or dropout"
     return None
@@ -80,8 +82,8 @@ class Layout:
         return mx.concatenate(flat)
 
 
-def _build_step(cfg: Config, layout: Layout):
-    """The whole update as one compiled function."""
+def _build_functions(cfg: Config, layout: Layout):
+    """The whole update, and the choice of moves, as one compiled function each."""
     marks = mx.array(board_total.MARKS.numpy())
     widths = mx.array(board_total.WIDTHS.numpy())
     tiles = mx.array([0.0] + [2.0 ** k for k in range(1, cfg.num_channels)])
@@ -136,7 +138,12 @@ def _build_step(cfg: Config, layout: Layout):
         target = [t + cfg.tau * (w - t) for t, w in zip(target, online)]
         return (online, target, m, v), errors, loss, layout.join(online)
 
-    return mx.compile(step)
+    def best_moves(weights, afterstates, legal):
+        boards = afterstates.reshape(-1, 4, 4)
+        chances = mx.where(reached(boards), 1.0, mx.sigmoid(network(weights, boards)))
+        return mx.argmax(mx.where(legal, (chances @ widths).reshape(-1, 4), -mx.inf), axis=1)
+
+    return mx.compile(step), mx.compile(best_moves)
 
 
 class MlxLearner:
@@ -147,7 +154,7 @@ class MlxLearner:
         if reason:
             raise ValueError(f"device='mlx' {reason}")
         self._layout = Layout(cfg)
-        self._step = _build_step(cfg, self._layout)
+        self._step, self._best_moves = _build_functions(cfg, self._layout)
         self._state = None
         self._running = None
         self.adam_steps = 0
@@ -166,6 +173,10 @@ class MlxLearner:
     def state(self) -> list[np.ndarray]:
         """Online weights, target weights and Adam's two averages as flat vectors."""
         return [np.array(self._layout.join(arrays)) for arrays in self._state]
+
+    def best_moves(self, afterstates, legal) -> np.ndarray:
+        """Best move of the newest online network for (N, 4, 4, 4) afterstates and (N, 4) legal moves."""
+        return np.array(self._best_moves(self._state[0], mx.array(afterstates), mx.array(legal))).astype(np.int64)
 
     def start(self, boards, candidates, alive, sample_weights, learning_rate: float):
         """Hand the GPU one update and return without waiting."""
