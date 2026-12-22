@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass, fields
 class Config:
     # ── Environment ──────────────────────────────────────────────
     board_size: int = 4
-    device: str = "auto"           # "cpu", "mps", "cuda", or "auto"
+    device: str = "auto"           # "cpu", "mps", "cuda", "mlx" (hint-free only), or "auto"
     seed: int | None = 315753868   # random seed for reproducibility (None = random each run)
 
     # ── Value target ─────────────────────────────────────────────

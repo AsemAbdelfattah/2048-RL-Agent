@@ -70,6 +70,7 @@ model.py         afterstate value CNN, NoisyLinear, one-hot encoding
 board_total.py   hint-free version: how big the sum of all tiles will get, its targets and loss
 policy.py        greedy move selection (depth 0 / 1-ply lookahead) used by eval, replays, web
 agent.py         replay buffer, n-step targets, TD update, checkpoints
+mlx_learner.py   the hint-free version's update on Apple's GPU (optional, 2.4× faster)
 train.py         training loop (writes runs/<name>/)
 evaluate.py      seeded, noise-free evaluation
 play.py          terminal viewer
@@ -133,14 +134,15 @@ These choices were compared on a stand-in: a small lookup-table learner on the r
 | Board total, 0.5% random moves | 94%, 94% | 38%, 40% |
 | Board total, 2% random moves | 84%, 84% | 27%, 24% |
 
-`hint-free-points` is the same setup scored by the game's points, for a fair comparison on the network. Both stop after 24 million moves (twice the v10 run) instead of a number of games, because better players play longer games. That is about 15 hours on an M1 Pro. If the results are still improving, `--resume --moves 36000000` carries on and spreads the learning-rate decay over the new length. Compare runs on the rates for 1024, 2048 and 4096; 256 says little, since a fixed order of moves reaches it in half of all games.
+`hint-free-points` is the same setup scored by the game's points, for a fair comparison on the network. Both stop after 24 million moves (twice the v10 run) instead of a number of games, because better players play longer games. For the hint-free version that is about 6 hours on an M1 Pro with MLX, or 15 without. If the results are still improving, `--resume --moves 36000000` carries on and spreads the learning-rate decay over the new length. Compare runs on the rates for 1024, 2048 and 4096; 256 says little, since a fixed order of moves reaches it in half of all games.
 
 ## Training speed
 
-Training runs at about 480 moves per second on an M1 Pro, against about 205 before (same settings, timed back to back on a throwaway network). The learning step was 81% of the time and the game engine 8%, so most of the gain comes from learning:
+Training runs at about 480 moves per second on an M1 Pro, against about 205 before (same settings, timed back to back on a throwaway network). The hint-free version reaches about 1,080 with MLX, against 440 without. The learning step was 81% of the time and the game engine 8%, so most of the gain comes from learning:
 
 - **Fewer GPU calls per update.** All weights live in one buffer, so clipping, Adam and the target update handle one tensor. The quantile-loss gradient is written out instead of traced by autograd. Rewards, Φ and move rules are worked out on the CPU, and moves the rules can never pick are not evaluated.
 - **Play on the CPU, learn on the GPU, at the same time.** On the CPU the network's convolutions are computed as matrix multiplies: same weights and outputs, 15–20× faster than PyTorch's `Conv2d` on an M1 Pro.
+- **MLX for the hint-free version.** More than half of each PyTorch update on Apple's GPU is the cost of handing over many small jobs. `mlx_learner.py` compiles the whole update into one, which takes 7 ms instead of 17. It is used when the `mlx` package is installed (`--device mps` forces PyTorch), gives the same update up to rounding, and shares its checkpoints with the PyTorch version, so `--resume` works across both.
 - **Compiled engine.** `fast_game.py` plays about 2 million moves per second with the 16 games used in training, and 12 million with 4,096 games, on one core.
 
 One update from the same weights, batch and noise gives the same result as the old code up to float rounding; `tests/reference.py` keeps the old formulas and the tests compare against them. One thing does differ: moves are chosen, and replay batches drawn, while the previous update is still running, so they use weights and priorities that are one update old. Random numbers are also drawn differently, so a seed does not reproduce a run made with the old code.
@@ -217,4 +219,4 @@ API: `POST /api/move {"board": 4×4}` (the move, the score of each option the mo
 
 ## Requirements
 
-Python 3.10+, PyTorch 2.1+, NumPy, Flask 3, waitress; numba, tqdm and matplotlib for training and plots; pytest for tests. The web app does not need numba. Training uses Apple Silicon (MPS) or CUDA when available; inference runs on CPU.
+Python 3.10+, PyTorch 2.1+, NumPy, Flask 3, waitress; numba, tqdm and matplotlib for training and plots; pytest for tests. The web app does not need numba. Training uses Apple Silicon (MPS, or MLX for the hint-free version) or CUDA when available; inference runs on CPU.

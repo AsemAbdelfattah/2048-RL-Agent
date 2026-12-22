@@ -210,7 +210,7 @@ def _update_top_replays(top_replays, episode, score, max_tile, history, cfg):
 
 
 def _save_stats(cfg, all_scores, all_max_tiles, all_losses, all_epsilons,
-                agent, start_time, start_episode, evals):
+                agent, start_time, episode, evals):
     """Write training stats to disk so plot.py can read them at any time."""
     stats = {
         "evals": evals,
@@ -221,7 +221,7 @@ def _save_stats(cfg, all_scores, all_max_tiles, all_losses, all_epsilons,
         "total_steps": agent.total_steps,
         "train_steps": agent.train_steps,
         "elapsed_seconds": time.time() - start_time,
-        "last_episode": start_episode + len(all_scores),
+        "last_episode": episode,
     }
     with open(cfg.stats_path, "w") as f:
         json.dump(stats, f)
@@ -252,7 +252,7 @@ def _run_eval(agent, cfg, episode):
     from policy import Policy
     # On the CPU: fewer games are left with every move, and the GPU prepares new
     # kernels for each batch size, which made this take many times longer.
-    policy = Policy.from_agent_net(agent.online_net, cfg, device="cpu")
+    policy = Policy.from_agent_net(agent.acting_net, cfg, device="cpu")
     threads = torch.get_num_threads()
     torch.set_num_threads(max(threads, min(4, (os.cpu_count() or 2) - 2)))
     try:
@@ -304,7 +304,7 @@ def _handle_episode_end(
             count = sum(1 for t in recent_tiles if t >= tile_val)
             tile_rates[f"rate_ge_{tile_val}"] = count / recent
 
-        eps_per_sec = len(all_scores) / elapsed if elapsed > 0 else 0.0
+        eps_per_sec = (episode - start_episode) / elapsed if elapsed > 0 else 0.0
 
         if wandb is not None:
             wandb.log({
@@ -352,7 +352,7 @@ def _handle_episode_end(
                 wandb.log({"eval_mean_score": ev["mean_score"],
                            "eval_rate_ge_2048": ev["rates"]["2048"]}, step=episode)
         _save_stats(cfg, all_scores, all_max_tiles, all_losses,
-                    all_epsilons, agent, start_time, start_episode, evals)
+                    all_epsilons, agent, start_time, episode, evals)
         tqdm.write(f"  → Saved checkpoint: {ckpt_path}")
 
     # ── Milestone replay recording ───────────────────────────
@@ -420,10 +420,9 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
                    dir=str(run_path), resume="allow" if resume else None)
 
     agent = DQNAgent(cfg)
-    device = agent.device
     # Choosing moves for a few dozen games is fastest on one or two threads;
     # only learning on the CPU gains from more. This leaves most cores free.
-    torch.set_num_threads(2 if device.type != "cpu" else max(1, min(4, (os.cpu_count() or 2) - 2)))
+    torch.set_num_threads(2 if agent.learns_on != "cpu" else max(1, min(4, (os.cpu_count() or 2) - 2)))
     game = FastGame2048(n_envs, seed)
 
     all_scores: list[float] = []
@@ -472,7 +471,7 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
               f"(at most {remaining:,} games), starting at game {start_episode + 1}")
     else:
         print(f"\nTraining episodes {start_episode + 1} → {cfg.num_episodes} ({remaining} remaining)")
-    print(f"Learning on: {device} | parallel games: {n_envs} | CPU threads: {torch.get_num_threads()}")
+    print(f"Learning on: {agent.learns_on} | parallel games: {n_envs} | CPU threads: {torch.get_num_threads()}")
     print(f"Value target: {cfg.value_target} | strategy hints: {', '.join(cfg.hints()) or 'none'}")
     rewards = cfg.reward_mode + (f" ×{cfg.reward_scale:g}" if cfg.reward_mode == "linear" else "")
     print(f"Rewards: {'none' if cfg.value_target == 'board_total' else rewards}"
@@ -586,7 +585,7 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
         print(f"\n\nCtrl+C at episode {current_ep} — saving before exit…")
         ckpt_path = _save_checkpoint(agent, cfg, f"dqn_ep{current_ep}")
         _save_stats(cfg, all_scores, all_max_tiles, all_losses, all_epsilons,
-                    agent, start_time, start_episode, evals)
+                    agent, start_time, episode_count, evals)
         print(f"  → Saved {ckpt_path} and {cfg.stats_path}")
         print(f"\nResume with:  python train.py --run-dir {run_path} --resume")
         pbar.close()
@@ -597,7 +596,7 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
     pbar.close()
     _save_checkpoint(agent, cfg, "dqn_final")
     _save_stats(cfg, all_scores, all_max_tiles, all_losses, all_epsilons,
-                agent, start_time, start_episode, evals)
+                agent, start_time, episode_count, evals)
 
     elapsed = time.time() - start_time
     print(f"\nDone! {episode_count:,} games, {agent.total_steps:,} moves in {elapsed / 60:.1f} minutes. "
@@ -618,7 +617,7 @@ if __name__ == "__main__":
     parser.add_argument("--moves", type=int, help="override Config.max_moves; the learning rate then decays "
                                                   "over this many moves, also when extending a run")
     parser.add_argument("--seed", type=int, help="override Config.seed")
-    parser.add_argument("--device", help="override Config.device (cpu, mps, cuda)")
+    parser.add_argument("--device", help="override Config.device (cpu, mps, cuda, mlx)")
     parser.add_argument("--wandb", action="store_true", help="log to Weights & Biases")
     args = parser.parse_args()
     if args.resume and not args.run_dir:

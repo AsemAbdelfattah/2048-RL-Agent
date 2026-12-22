@@ -40,6 +40,10 @@ def test_loop_writes_a_run_and_resumes(tmp_path, monkeypatch):
     assert len(resumed["scores"]) == 8 and resumed["scores"][:6] == stats["scores"]
     assert resumed["total_steps"] > stats["total_steps"]
 
+    trainer.train(tiny_config(num_episodes=10), run_dir=str(run), resume=True)  # the game count must not drift
+    again = json.loads((run / "training_stats.json").read_text())
+    assert [s["last_episode"] for s in (stats, resumed, again)] == [6, 8, 10] and len(again["scores"]) == 10
+
 
 # ── The saved replay memory ──────────────────────────────────────────
 

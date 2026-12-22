@@ -13,6 +13,7 @@ import torch
 import torch.nn.functional as F
 
 import board_total
+import mlx_learner
 import train as trainer
 from agent import DQNAgent
 from config import PRESETS, Config
@@ -24,6 +25,7 @@ from policy import Policy
 from rewards import to_log2, to_raw
 
 DEVICES = ["cpu"] + (["mps"] if torch.backends.mps.is_available() else [])
+LEARNERS = DEVICES + (["mlx"] if mlx_learner.why_not(Config(**PRESETS["hint-free"])) is None else [])
 MARKS = [32 * 2 ** (j / 16) for j in range(177)]  # 32 … 65,536
 
 
@@ -151,10 +153,11 @@ def test_moves_match_the_definition():
 
 # ── Learning ─────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("device", LEARNERS)
 def test_updates_match_the_definition(device, monkeypatch):
     """Targets, loss, priorities and weights after each of three updates on self-play data."""
     agent = make_agent(device=device)
+    device = agent.device
     play(agent, 200)
     spread_out(agent.online_net)
     cfg, buf = agent.cfg, agent.replay_buffer
@@ -164,7 +167,7 @@ def test_updates_match_the_definition(device, monkeypatch):
     monkeypatch.setattr(buf, "update_priorities", lambda i, td: seen.update(td=td))
     finished = np.flatnonzero(buf.dones[:len(buf)])
     assert len(finished) >= 8
-    start = torch.cat([p.detach().flatten() for p in online.parameters()])
+    unchanged = deepcopy(online), deepcopy(target)
 
     for step in range(3):
         i = np.concatenate([finished[step:step + 4], np.arange(step, 700, 25)])
@@ -190,9 +193,12 @@ def test_updates_match_the_definition(device, monkeypatch):
         priorities = [plain_score(row) for row in np.abs(p - t.cpu().numpy())]
         np.testing.assert_allclose(seen["td"], priorities, rtol=1e-3, atol=1e-4)
 
-    ours, theirs = (torch.cat([p.detach().flatten() for p in net.parameters()]) for net in (agent.online_net, online))
-    assert (theirs - start).norm() > 0
-    assert (ours - theirs).norm() < 0.01 * (theirs - start).norm()
+    agent.sync_networks()
+    for net, expected in ((agent.online_net, online), (agent.target_net, target), (agent.acting_net, online)):
+        ours, theirs, before = (torch.cat([p.detach().flatten().cpu() for p in n.parameters()])
+                                for n in (net, expected, unchanged[expected is target]))
+        assert (theirs - before).norm() > 0
+        assert (ours - theirs).norm() < 0.01 * (theirs - before).norm()
 
 
 def test_a_finished_game_teaches_exactly_the_marks_it_reached():
