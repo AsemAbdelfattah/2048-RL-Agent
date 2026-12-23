@@ -72,6 +72,7 @@ policy.py        greedy move selection (depth 0 / 1-ply lookahead) used by eval,
 agent.py         replay buffer, n-step targets, TD update, checkpoints
 mlx_learner.py   the hint-free version's update on Apple's GPU (optional, 2.4× faster)
 published.py     the setup of Matsuzaki (2021) as a baseline, and the changes of "small" and "attention"
+shared_corners.py  scores the training moves of "small" on Apple's GPU, each different part of a board only once
 train.py         training loop (writes runs/<name>/)
 evaluate.py      seeded, noise-free evaluation
 play.py          terminal viewer
@@ -197,7 +198,7 @@ The first full run, 67 million moves in 99 minutes, averaged 143,415 over 500 ga
 
 ### Averaging over the next tile
 
-`--set full_width=True` changes the target of every position. It becomes the exact average over every tile that could come next, as in Wang and Matsuzaki's refining stage, instead of depending on the one tile that did come. Each move takes about 2.5 times as long to learn from. The code is checked in `tests/test_full_width.py`.
+`--set full_width=True` changes the target of every position. It becomes the exact average over every tile that could come next, as in Wang and Matsuzaki's refining stage, instead of depending on the one tile that did come. Each move takes about 1.5 times as long to learn from. The code is checked in `tests/test_full_width.py`.
 
 Its effect was measured by continuing the full-size network (161,145 on average after 67M moves) for 30M more moves, once with it and once without. Both runs had the same starting weights, saved games, learning rate and number of moves. Averages over 1,000 games without lookahead:
 
@@ -221,6 +222,7 @@ Training runs at about 480 moves per second on an M1 Pro, against about 205 befo
 - **Fewer GPU calls per update.** All weights live in one buffer, so clipping, Adam and the target update handle one tensor. The quantile-loss gradient is written out instead of traced by autograd. Rewards, Φ and move rules are worked out on the CPU, and moves the rules can never pick are not evaluated.
 - **Play on the CPU, learn on the GPU, at the same time.** On the CPU the network's convolutions are computed as matrix multiplies: same weights and outputs, 15–20× faster than PyTorch's `Conv2d` on an M1 Pro.
 - **MLX for the hint-free version.** More than half of each PyTorch update on Apple's GPU is the cost of handing over many small jobs. `mlx_learner.py` compiles the whole update into one, which takes 7 ms instead of 17. It is used when the `mlx` package is installed (`--device mps` forces PyTorch), gives the same update up to rounding, and shares its checkpoints with the PyTorch version, so `--resume` works across both.
+- **Shared corners for `--preset small`.** Its network looks at a board as four 3×3 corners, and the boards that can follow 1,024 games share most of theirs. `shared_corners.py` works out each different corner once and answers with one pass what took two: the move to play, and the average over the next tile. Muon's step also takes a shorter route to the same result (`gram_direction` in `published.py`). Full-size network with full-width: 18,000 moves per second instead of 8,200; without full-width 27,000 instead of 18,900. The 730,241-weight network: 59,600 instead of 27,200, and 84,900 instead of 66,900. In 40 updates from trained networks, playing the same games as the old code, no target differed by more than 0.15 points. It needs MLX and is chosen automatically; other settings keep the plain way. `tests/test_shared_corners.py` compares the two.
 - **Compiled engine.** `fast_game.py` plays about 2 million moves per second with the 16 games used in training, and 12 million with 4,096 games, on one core.
 
 One update from the same weights, batch and noise gives the same result as the old code up to float rounding; `tests/reference.py` keeps the old formulas and the tests compare against them. One thing does differ: moves are chosen, and replay batches drawn, while the previous update is still running, so they use weights and priorities that are one update old. Random numbers are also drawn differently, so a seed does not reproduce a run made with the old code.

@@ -46,7 +46,9 @@ Extended Temporal Difference Learning", IEEE Transactions on Games 18, 2026):
     V(x)  ←  Σ_s P(s | x) · max_a (points + V(x(s, a))),     0 for an s without moves
 
 PublishedAgent has the methods train.py uses of DQNAgent. The networks run in
-MLX on Apple Silicon and in PyTorch elsewhere, with the same results.
+MLX on Apple Silicon and in PyTorch elsewhere, with the same results. In MLX
+CNN22 takes two shortcuts that change nothing but the rounding: shared_corners.py
+chooses the moves and works out the targets, and gram_direction() does Muon's step.
 """
 
 from pathlib import Path
@@ -56,6 +58,7 @@ import torch
 import torch.nn.functional as F
 
 import mlx_learner
+import shared_corners
 from agent import LOSS_EVERY, FreshMoves, build_lr_lambda, flatten_parameters
 from config import Config
 from fast_game import FastGame2048, expand, next_boards, one_view, pack, unpack
@@ -96,6 +99,33 @@ def muon_direction(m, grad):
         x = 3.4445 * x - 4.7750 * y + 2.0315 * (xx @ y)
     x = x.T if rows > columns else x
     return x.reshape(m.shape) * max(1, rows / columns) ** 0.5
+
+
+def gram_direction(m, grad, stream=None):
+    """
+    muon_direction() in MLX with less work ("Gram Newton-Schulz",
+    https://tridao.me/blog/2026/gram-newton-schulz/). Every round multiplies x by a
+    polynomial of x·xᵀ, which is small for a wide x. So the rounds are done on x·xᵀ
+    alone and x is multiplied by the outcome. That is done after three rounds and
+    again at the end, to keep rounding errors small.
+    """
+    with mx.stream(stream or mx.default_stream(mx.default_device())):
+        rows, columns = m.shape[0], int(np.prod(m.shape[1:]))
+        x = (BETA1 * m + (1 - BETA1) * grad).reshape(rows, columns)
+        x = x.T if rows > columns else x
+        x = x / (mx.sqrt((x * x).sum()) + 1e-12)
+        one = mx.eye(x.shape[0])
+        for rounds in (3, 2):
+            xx, product = x @ x.T, None
+            for i in range(rounds):
+                square = xx @ xx
+                factor = 3.4445 * one - 4.7750 * xx + 2.0315 * square
+                product = factor if product is None else factor @ product
+                if i < rounds - 1:
+                    xx = factor @ (3.4445 * xx - 4.7750 * square + 2.0315 * (xx @ square))
+            x = product @ x
+        x = x.T if rows > columns else x
+        return x.reshape(m.shape) * max(1, rows / columns) ** 0.5
 
 
 def average_share(cfg: Config, step: int) -> float:
@@ -225,10 +255,13 @@ class MlxLearner:
 
         def cnn22_values(weights, boards):
             """model.DQN.forward for (N, 4, 4) log2 boards → (N,)."""
-            x = one_hot[boards]
-            for i in (0, 2):
-                x = mx.maximum(mx.conv2d(x, weights[i]) + weights[i + 1], 0)
-            x = x.reshape(x.shape[0], -1)
+            n, x = len(boards), one_hot[boards]
+            for i in (0, 2):  # convolutions as matrix products, which have the faster gradient
+                x = mx.concatenate([x[:, :-1, :-1], x[:, :-1, 1:], x[:, 1:, :-1], x[:, 1:, 1:]], axis=-1)
+                side, filters = x.shape[1], weights[i].shape[0]
+                x = mx.addmm(weights[i + 1], x.reshape(n * side * side, -1), weights[i].reshape(filters, -1).T)
+                x = mx.maximum(x, 0).reshape(n, side, side, filters)
+            x = x.reshape(n, -1)
             for i in (4, 6):
                 if cfg.layer_norm:
                     x = mx.fast.layer_norm(x, None, None, mlx_learner.NORM_EPS)
@@ -236,6 +269,14 @@ class MlxLearner:
             return mx.addmm(weights[9], x, weights[8].T)[:, 0]
 
         values = attention_values if cfg.network == "attention" else cnn22_values
+        # The full-size network is big enough to give the CPU's matrix unit a part, beside the GPU's.
+        big = cfg.network == "cnn22" and cfg.network_width >= 1
+        self.cpu_share, on_cpu = (0.6, (2, 6)) if big else (0.0, ())
+
+        def direction(i, m, grad):
+            if cfg.network == "attention":
+                return muon_direction(m, grad)
+            return gram_direction(m, grad, mx.cpu if i in on_cpu else None)
 
         def play(weights, afterstates, points, legal):
             q = points + values(weights, afterstates).reshape(-1, 4)
@@ -248,7 +289,7 @@ class MlxLearner:
             loss, grads = mx.value_and_grad(mean_squared_error)(weights)
             m = [BETA1 * a + (1 - BETA1) * g for a, g in zip(m, grads)]
             v = [BETA2 * a + (1 - BETA2) * mx.square(g) for a, g in zip(v, grads)]
-            weights = [w - muon_rate * muon_direction(a, g) if uses_muon(cfg, i, w.shape, len(weights))
+            weights = [w - muon_rate * direction(i, a, g) if uses_muon(cfg, i, w.shape, len(weights))
                        else w - rate * a / (mx.sqrt(b) * v_scale + cfg.adam_eps)
                        for i, (w, a, b, g) in enumerate(zip(weights, m, v, grads))]
             if cfg.average_decay:
@@ -282,6 +323,10 @@ class MlxLearner:
         parts = [self._values(self._state[0], mx.array(full[i:i + size])) for i in range(0, len(full), size)]
         mx.eval(parts)
         return np.concatenate([np.array(p) for p in parts])[:n] if parts else np.zeros(0, np.float32)
+
+    def score(self, listing: shared_corners.Listing):
+        """The best moves of a listing by the latest weights."""
+        listing.score(self._state[0], self._cfg.reward_scale, self.cpu_share)
 
     def learn(self, afterstates, targets, learning_rate: float):
         self._steps = t = self._steps + 1
@@ -322,6 +367,9 @@ class PublishedAgent:
         self._previous = np.zeros(cfg.num_envs, np.uint64)  # last afterstate of every game …
         self._waiting = np.zeros(cfg.num_envs, bool)        # … that has no target yet
         self._best = np.zeros(cfg.num_envs, np.float32)     # q of the move just chosen
+        self._listing = self._ended = None
+        if self.learns_on == "mlx" and shared_corners.can_score(cfg):
+            self._listing, self._ended = (shared_corners.Listing(cfg.num_envs) for _ in range(2))
         self.total_steps = 0
         self.train_steps = 0
         self.last_loss = 0.0
@@ -343,7 +391,27 @@ class PublishedAgent:
 
     def select_actions(self, game: FastGame2048) -> np.ndarray:
         """Best move (N,) in every game; remembers how good each one looked."""
+        if self._listing is not None:
+            return self._select_and_average(game.boards)
         moves, self._best = self._play(game.afterstates, game.merge_scores, game.legal, self.cfg.practice_average)
+        return moves
+
+    def _select_and_average(self, boards: np.ndarray) -> np.ndarray:
+        """
+        select_actions() with shared_corners.py. With full_width the board of a game is
+        one of those that could follow its last afterstate, so the targets come with it.
+        """
+        listing = self._listing
+        follows = self._waiting if self.cfg.full_width else np.zeros(len(boards), bool)
+        order = np.concatenate([np.flatnonzero(follows), np.flatnonzero(~follows)])
+        n = int(follows.sum())
+        listing.list(self._previous[order[:n]], boards[order[:n]], boards[order[n:]])
+        played = listing.played[:len(boards)]
+        if (played < 0).any():
+            raise ValueError("these games did not follow from the moves stored last")
+        self.learner.score(listing)
+        moves, self._best = np.zeros(len(boards), np.int64), np.zeros(len(boards), np.float32)
+        moves[order], self._best[order] = listing.moves[played], listing.q[played]
         return moves
 
     def best_moves(self, boards_log2: np.ndarray) -> np.ndarray:
@@ -367,8 +435,14 @@ class PublishedAgent:
         """
         n, over = np.flatnonzero(self._waiting), np.flatnonzero(dones)
         if self.cfg.full_width:
-            ready = np.concatenate([self._previous[n], afterstates[over]])
-            self._push(ready, self._full_width(ready))
+            ended = afterstates[over]
+            if self._listing is not None:
+                self._ended.list(ended, ended, ended[:0])
+                self.learner.score(self._ended)
+                targets = np.concatenate([self._listing.averages(), self._ended.averages()])
+            else:
+                targets = self._full_width(np.concatenate([self._previous[n], ended]))
+            self._push(np.concatenate([self._previous[n], ended]), targets)
         else:
             self._push(self._previous[n], self._best[n])
             self._push(afterstates[over], np.zeros(len(over), np.float32))
