@@ -73,6 +73,7 @@ agent.py         replay buffer, n-step targets, TD update, checkpoints
 mlx_learner.py   the hint-free version's update on Apple's GPU (optional, 2.4× faster)
 published.py     the setup of Matsuzaki (2021) as a baseline, and the changes of "small" and "attention"
 shared_corners.py  scores the training moves of "small" on Apple's GPU, each different part of a board only once
+stretches.py     the relay: a network for each stretch of the game, trained from the last stretch to the first
 train.py         training loop (writes runs/<name>/)
 evaluate.py      seeded, noise-free evaluation
 play.py          terminal viewer
@@ -214,6 +215,47 @@ A separate checker with its own copy of the rules gave the second network 242,21
 Checkpoints of these runs also hold the games in progress (`games.npz`). Without them a resumed run starts all its games together, practises early positions only and forgets the late ones: 8192 fell from 50% of games to 1%. Checkpoints saved without that file get a warm-up instead, 10,000 moves per game without learning.
 
 `--set NAME=VALUE` changes any setting of a new run, for example `--preset small --set network_width=0.25`. The code is checked in `tests/test_small.py`.
+
+## Relay
+
+`stretches.py` makes 32768 in about 30% of games. The best single network here made it once in 2,000. The relay plays without looking ahead, learns only from the game's points, and gets no advice on how to play.
+
+Every move adds a 2 or a 4 and merging changes no sum, so the sum of all tiles rises by exactly 2 or 4 per move, whatever the agent does. That makes it a clock. The relay cuts the game at six of its readings and trains one network for each stretch. The networks are trained **from the last stretch to the first**: the games of a stretch stop at its end, and the finished, frozen network of the next stretch says what the boards there are worth, averaged exactly over every tile that could come. Practice starts from the opening or from boards the agent reached by itself in earlier games.
+
+The full-size network above lost most of its games in the moves before a big merge, when the board is full of large tiles, and hardly any just after one. So the cuts sit a little after the big merges. They were chosen by hand from where the games ended: 4,224, 8,448, 16,640, 24,832, 28,928 and 33,024.
+
+Averages over new games from the opening, without lookahead:
+
+| | Weights | Moves of training | Games | Average | 16384 | 32768 |
+|---|---|---|---|---|---|---|
+| One network (full-width, above) | 2.9M | 97M | 1,500 | 247,632 ± 2,608 | 60% | 0% |
+| The same network with more practice | 2.9M | 357M | 2,000 | 300,792 ± 2,261 | 78% | 0.05% |
+| Relay of six, first round | 10.9M | 387M | 2,000 | 337,038 ± 3,804 | 72% | 22.8% |
+| Relay of six, second round | 10.9M | 587M | 2,000 | 371,328 ± 3,801 | 79% | 29.5% |
+| **Relay of seven** | 13.8M | 617M | 2,000 | **377,299 ± 3,731** | 80% | **30.0%** |
+| [Wang and Matsuzaki, 2026](https://doi.org/10.1109/TG.2025.3606517) | 2.93M | 2,250M | 300 | 337,168 | 74% | 19.7% |
+| [Wang, 2025](https://doi.org/10.32149/0002000372) | 2.93M | up to 4,750M | 300 | 364,083 | 78% | 23.3% |
+
+The second row checks how much of this is only practice. The relay of the second round had 490M moves on top of the first row, two thirds of them with half-size networks. The single network got about the same computing time, 260M more full-size moves. It gained 53,000 points and makes 16384 as often as that relay, but almost never 32768, and stays 70,000 points behind. So practice alone does not explain the relay's lead. How much of it comes from having more weights was not measured.
+
+A separate checker with its own copy of the rules played the relays again on other games: 600 for the six of the second round, 380,130 ± 6,903 with 32768 in 30.7%, and 600 for the seven, 367,618 ± 6,715 with 32768 in 27.5%. All 3,100 games of the seven together, with the 500 mentioned below, average 376,625 ± 2,979, with 32768 in 29.8%.
+
+What to keep in mind:
+
+- **One run.** The relay was trained once. How much a second one would differ is not known, and single networks differ a lot from run to run (see above). ± is the error from the number of games only. The papers' numbers are the best of many checkpoints, each averaged over four runs with 75 games per run. Those runs differ a lot: by a standard deviation of 35,718 around the 364,083. So the relay's lead over that number is smaller than what separates one run from another.
+- **More weights, fewer moves.** Only one network plays at a time, but together they have almost five times the weights of the published network.
+- **Not counted:** games played to collect starting boards or to test, and 150 million moves of experiments that were dropped.
+- The networks were trained with test scripts that take the same steps as `stretches.py`; playing the seven with `stretches.py` gave 384,734 ± 7,296 over 500 other games, with 32768 in 31.6%. The trained networks are not in this repository.
+
+Networks for separate stages, starting boards from the agent's own games ([Yeh et al., 2016](https://arxiv.org/abs/1606.07374); [Jaśkowski, 2016](https://arxiv.org/abs/1604.05085)) and exact averages over the next tile (Wang and Matsuzaki) are earlier work. Kaneko and Yamashita [solved the 4×3 board exactly](https://arxiv.org/abs/2510.04580) by going backwards through the same clock, without learning. To our knowledge, this is the first 2048 learner that trains its stages from last to first, each one learning at its end from the frozen network of the next.
+
+```bash
+python stretches.py collect --networks A.pt --cuts --at 24832 --games 2000 --out late.npz
+python stretches.py train --run-dir runs/late --starts late.npz --end 33024 --moves 60000000
+python stretches.py play --networks A.pt runs/late/stretch.pt --cuts 24832 --games 1000
+```
+
+The code is checked in `tests/test_stretches.py`.
 
 ## Training speed
 
