@@ -14,7 +14,7 @@ Each run directory gets:
     checkpoints/         dqn_ep<N>.pt every save_freq episodes, dqn_final.pt at the end;
                          memory.npz holds the latest replay memory, for --resume
     training_stats.json  per-episode scores/tiles, losses, and evaluation results
-    replays/             milestone and top-5 replays for the web viewer
+    replays/             milestone replays for the web viewer
 
 Every save_freq episodes the current network also plays cfg.eval_games
 seeded games with exploration noise off; those are the numbers to compare
@@ -43,7 +43,7 @@ if torch.cuda.is_available():
 from agent import DQNAgent
 from config import PRESETS, Config
 from fast_game import FastGame2048, reseed, unpack
-from game import ACTION_NAMES, Game2048
+from game import Game2048
 from published import PublishedAgent
 from replay import record_replay
 from rewards import merge_reward, to_raw
@@ -53,9 +53,6 @@ MEMORY_FILE = "memory.npz"  # in the checkpoint directory
 GAMES_FILE = "games.npz"    # the same, for runs without a memory: the games in progress
 WARM_UP_MOVES = 10_000      # moves per game played without learning when that file is missing
 EVAL_TILES = ("1024", "2048", "4096", "8192", "16384")  # reported after every test
-TOP_N = 5              # number of best-game replays to keep
-TOP_MIN_SCORE = 40_000  # only start tracking once a game reaches this score
-RECORDED_GAMES = 16    # parallel games that are recorded for this; recording is slow
 
 
 # ── Training Loop Profiler ───────────────────────────────────────────
@@ -122,97 +119,6 @@ class TrainProfiler:
 def _raw_boards(packed: np.ndarray) -> np.ndarray:
     """Packed boards → (N, 4, 4) raw tile values."""
     return to_raw(unpack(packed).astype(np.int64))
-
-
-def _init_game_history(board):
-    """Start recording a new game with the initial board state.
-
-    Boards are stored as numpy arrays here (cheap copy).  The expensive
-    numpy → Python-list conversion is deferred to _update_top_replays(),
-    which only runs when a game qualifies for the top-N leaderboard.
-    """
-    return [{
-        "board": board,  # already a copy from env.reset()
-        "action": None,
-        "action_name": "Start",
-        "reward": 0,
-        "score": 0,
-        "max_tile": int(board.max()),
-    }]
-
-
-def _record_step(history, board, action, reward, score, max_tile):
-    """Append one move to a game's history (numpy board, no conversion)."""
-    history.append({
-        "board": board,  # already a copy from env.step()
-        "action": action,
-        "action_name": ACTION_NAMES[action],
-        "reward": float(reward),
-        "score": score,
-        "max_tile": max_tile,
-    })
-
-
-def _update_top_replays(top_replays, episode, score, max_tile, history, cfg):
-    """
-    Check if a finished game qualifies for the top-N leaderboard.
-
-    top_replays is a sorted list of (score, episode, replay_data) tuples,
-    highest score first.  If the new game qualifies, it's inserted and the
-    lowest entry is evicted.  Updated replays are saved to disk.
-    """
-    if score < TOP_MIN_SCORE:
-        return  # below minimum threshold
-
-    min_score = top_replays[-1][0] if len(top_replays) == TOP_N else -1
-
-    if score <= min_score:
-        return  # doesn't qualify
-
-    # Convert numpy boards → Python lists for JSON serialization.
-    # This only runs when a game qualifies for the top-N, which becomes
-    # increasingly rare as training progresses.
-    serializable_steps = []
-    for step in history:
-        s = dict(step)
-        s["board"] = s["board"].astype(int).tolist()
-        serializable_steps.append(s)
-
-    replay_data = {
-        "episode": episode,
-        "steps": serializable_steps,
-        "final_score": score,
-        "final_max_tile": max_tile,
-        "total_moves": len(history) - 1,
-    }
-
-    # Insert and keep sorted (highest score first)
-    top_replays.append((score, episode, replay_data))
-    top_replays.sort(key=lambda x: x[0], reverse=True)
-
-    # Evict the lowest if over capacity
-    if len(top_replays) > TOP_N:
-        top_replays.pop()
-
-    # Save all top replays to disk (numbered by rank)
-    replay_dir = Path(cfg.replay_dir)
-    replay_dir.mkdir(parents=True, exist_ok=True)
-
-    for rank, (s, ep, data) in enumerate(top_replays, start=1):
-        path = replay_dir / f"best_{rank}.json"
-        with open(path, "w") as f:
-            json.dump(data, f)
-
-    # Remove stale files if leaderboard shrank (e.g. first few games)
-    for rank in range(len(top_replays) + 1, TOP_N + 1):
-        stale = replay_dir / f"best_{rank}.json"
-        if stale.exists():
-            stale.unlink()
-
-    tqdm.write(
-        f"  ★ New top-{len(top_replays)} game! "
-        f"Ep {episode}, score {score}, max tile {max_tile}"
-    )
 
 
 def _save_stats(cfg, all_scores, all_max_tiles, all_losses, all_epsilons,
@@ -542,9 +448,6 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
           f"over {cfg.lr_total_steps:,} train steps")
     print("Ctrl+C to stop (checkpoint saved automatically)\n")
 
-    recording_active = False
-    env_histories: list[list | None] = [None] * n_envs
-    top_replays: list[tuple[int, int, dict]] = []
     last_train_step = agent.total_steps
     min_replay = max(cfg.min_replay_size, cfg.batch_size)
     lr_floor_warned = False
@@ -570,15 +473,6 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
             if cfg.max_moves:
                 pbar.update(n_envs)
 
-            # Record moves of in-progress games for the top-N replays
-            if recording_active:
-                raw_boards = _raw_boards(game.boards[:RECORDED_GAMES])
-                for idx in range(min(n_envs, RECORDED_GAMES)):
-                    if env_histories[idx] is not None and not dones[idx]:
-                        raw = raw_boards[idx]
-                        _record_step(env_histories[idx], raw, int(actions[idx]),
-                                     float(merged[idx]), int(game.scores[idx]), int(raw.max()))
-
             profiler.tick("episode_end")
             if dones.any():
                 done_indices = np.flatnonzero(dones)
@@ -593,30 +487,16 @@ def train(cfg: Config | None = None, run_dir: str | None = None,
                     score = int(game.scores[idx])
                     episode_count += 1
 
-                    if recording_active and env_histories[idx] is not None:
-                        _record_step(env_histories[idx], raw_board, int(actions[idx]),
-                                     float(merged[idx]), score, max_tile)
-
                     best_score = _handle_episode_end(
                         episode_count, score, max_tile, agent, cfg,
                         all_scores, all_max_tiles, all_epsilons, all_losses,
                         best_score, start_time, start_episode, evals, wandb, game,
                     )
 
-                    if not recording_active and score >= TOP_MIN_SCORE:
-                        recording_active = True
-                        tqdm.write(f"  ★ Score {score} ≥ {TOP_MIN_SCORE} — top-{TOP_N} replay recording activated")
-                    if recording_active and env_histories[idx] is not None:
-                        _update_top_replays(top_replays, episode_count, score, max_tile,
-                                            env_histories[idx], cfg)
                     if not cfg.max_moves:
                         pbar.update(1)
 
                 game.reset(done_indices)
-                if recording_active:
-                    for idx, raw in zip(done_indices, _raw_boards(game.boards[done_indices])):
-                        if idx < RECORDED_GAMES:
-                            env_histories[idx] = _init_game_history(raw)
 
             if agent.learns_once or len(agent.replay_buffer) >= min_replay:
                 while (len(agent.replay_buffer) >= cfg.batch_size if agent.learns_once

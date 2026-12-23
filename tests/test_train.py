@@ -19,8 +19,7 @@ def tiny_config(**overrides):
                             eval_games=1, seed=1), **overrides})
 
 
-def test_loop_writes_a_run_and_resumes(tmp_path, monkeypatch):
-    monkeypatch.setattr(trainer, "TOP_MIN_SCORE", 0)  # exercise the best-game recorder too
+def test_loop_writes_a_run_and_resumes(tmp_path):
     run = tmp_path / "run"
     trainer.train(tiny_config(), run_dir=str(run))
 
@@ -28,12 +27,13 @@ def test_loop_writes_a_run_and_resumes(tmp_path, monkeypatch):
     assert len(stats["scores"]) == 6 and stats["train_steps"] > 0 and len(stats["evals"]) == 2
     # one update per train_freq moves, once the replay buffer has filled
     assert abs(stats["train_steps"] - stats["total_steps"] / 32) <= 2
-    assert (run / "checkpoints" / "dqn_final.pt").exists() and (run / "replays" / "replay_ep4.json").exists()
+    assert (run / "checkpoints" / "dqn_final.pt").exists()
 
-    best = json.loads((run / "replays" / "best_1.json").read_text())
-    boards = [np.array(s["board"]) for s in best["steps"]]
-    assert best["total_moves"] == len(boards) - 1 > 10
-    assert best["steps"][-1]["score"] == best["final_score"] and boards[-1].max() == best["final_max_tile"]
+    assert [p.name for p in (run / "replays").iterdir()] == ["replay_ep4.json"]  # nothing but the milestone
+    replay = json.loads((run / "replays" / "replay_ep4.json").read_text())
+    boards = [np.array(s["board"]) for s in replay["steps"]]
+    assert replay["total_moves"] == len(boards) - 1 > 10
+    assert replay["steps"][-1]["score"] == replay["final_score"] and boards[-1].max() == replay["final_max_tile"]
     # each move adds exactly one tile (2 or 4) to the total on the board
     assert set(np.diff([b.sum() for b in boards])) <= {2, 4}
 

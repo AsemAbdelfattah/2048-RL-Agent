@@ -276,7 +276,7 @@ class MlxLearner:
 
     def values(self, afterstates) -> np.ndarray:
         """Values of any number of boards, in parts of one size: the GPU prepares new code for every other size."""
-        n, size = len(afterstates), 4096
+        n, size = len(afterstates), 1024
         full = np.zeros((-(-n // size) * size, 4, 4), afterstates.dtype)
         full[:n] = afterstates
         parts = [self._values(self._state[0], mx.array(full[i:i + size])) for i in range(0, len(full), size)]

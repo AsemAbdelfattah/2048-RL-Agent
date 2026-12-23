@@ -197,7 +197,16 @@ The first full run, 67 million moves in 99 minutes, averaged 143,415 over 500 ga
 
 ### Averaging over the next tile
 
-`--set full_width=True` changes the target of every position. It becomes the exact average over every tile that could come next, as in Wang and Matsuzaki's refining stage, instead of depending on the one tile that did come. Each move takes longer to learn from, and whether it helps this recipe has not been measured yet. The code is checked in `tests/test_full_width.py`.
+`--set full_width=True` changes the target of every position. It becomes the exact average over every tile that could come next, as in Wang and Matsuzaki's refining stage, instead of depending on the one tile that did come. Each move takes about 2.5 times as long to learn from. The code is checked in `tests/test_full_width.py`.
+
+Its effect was measured by continuing the full-size network (161,145 on average after 67M moves) for 30M more moves, once with it and once without. Both runs had the same starting weights, saved games, learning rate and number of moves. Averages over 1,000 games without lookahead:
+
+| | Average | 8192 | 16384 | 32768 |
+|---|---|---|---|---|
+| Without full-width | 165,139 ± 2,580 | 77% | 27% | 0% |
+| With full-width | 247,595 ± 3,157 | 91% | 60% | 0% |
+
+A separate checker with its own copy of the rules gave the second network 242,213 ± 5,843 over 300 games. This is one pair of runs from one starting network. The published best with the same number of weights is still well ahead: 337,168 after 2,250M moves, with 32768 in 20% of games.
 
 ### Resuming and settings
 
@@ -231,7 +240,7 @@ These fixes came out of a review of v1–v10:
 - **Lookahead in the web app**, sharing one implementation (`policy.py`) with evaluation.
 - **Web hardening.** Input validation (JSON 400s instead of 500s), sessions that expire after 30 idle minutes and are capped at 500, a production server (waitress), `weights_only=True` checkpoint loading, swipe controls.
 - **Removed:** unused D4 symmetry augmentation (it also conflicted with the corner strategy), the Dueling Q-network path, the old `serve.py`/`viewer.html` viewer (use `web/app.py --checkpoint … --replays …`), and the duplicate copy of the code under `2048 Local Training/`.
-- **Replays:** top-5 replays recorded during training used to contain only the first and last board; they now record every move.
+- **Replays:** training no longer records its five best games; it keeps one replay every `replay_freq` games, and `replay.py` records more from any checkpoint.
 
 The pre-fix code is the first commit in this repository.
 
