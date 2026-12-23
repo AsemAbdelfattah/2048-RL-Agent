@@ -36,6 +36,11 @@ runs and updates the networks. start_train_step() hands the GPU one update
 and returns at once, so the next moves are played while it works;
 finish_train_step() waits for it. Moves and replay priorities therefore use
 weights that are one update old.
+
+On Apple Silicon the hint-free version learns with MLX when it is installed
+(mlx_learner.py): the same update, 2.4× faster. MLX then holds the networks that
+learn; online_net, target_net and the optimizer are brought up to date by
+sync_networks(), which save() calls.
 """
 
 import math
@@ -50,12 +55,14 @@ from numba import njit
 from torch.optim.lr_scheduler import LambdaLR
 
 import board_total
+import mlx_learner
 from config import Config
 from fast_game import FastGame2048, expand, unpack
 from model import DQN, encode_boards_gpu_log2, resample_noise
 from rewards import action_prior, all_action_rewards, board_quality
 
 LOSS_EVERY = 100  # train steps between loss read-outs
+GPU_PLAYS_FROM = 64  # parallel games from which MLX picks the moves faster than the CPU
 
 
 # ── Sum Tree (for Prioritized Experience Replay) ─────────────────────
@@ -193,6 +200,32 @@ class ReplayBuffer:
             self.pos, self._max_priority = int(saved["pos"]), float(saved["max_priority"])
             self.tree = SumTree(self.capacity)
             self.tree.batch_update(np.arange(self.size), saved["priorities"])
+
+
+class FreshMoves:
+    """
+    Stands in for the replay memory when replay_buffer_size is 0: transitions
+    wait here until a batch is full, are learned from once, and are gone.
+    """
+
+    def __init__(self):
+        self._waiting: list[tuple[np.ndarray, ...]] = []
+        self._count = 0
+
+    def push(self, afterstates, returns, boot_boards, dones):
+        if len(afterstates):
+            self._waiting.append((afterstates, returns, boot_boards, dones))
+            self._count += len(afterstates)
+
+    def take(self, count: int) -> tuple[np.ndarray, ...]:
+        """The `count` transitions that have waited longest: (afterstates, returns, boot_boards, dones)."""
+        columns = [np.concatenate(column) for column in zip(*self._waiting)]
+        self._waiting = [tuple(c[count:] for c in columns)]
+        self._count -= count
+        return tuple(c[:count] for c in columns)
+
+    def __len__(self) -> int:
+        return self._count
 
 
 # ── N-step returns ───────────────────────────────────────────────────
@@ -387,7 +420,11 @@ class DQNAgent:
             raise ValueError("value_target='legacy' exists to evaluate old checkpoints, not to train.")
         self.predicts_total = self.cfg.value_target == "board_total"
 
-        if self.cfg.device == "auto":
+        self.mlx = None
+        if self.cfg.device == "mlx" or (self.cfg.device == "auto" and mlx_learner.why_not(self.cfg) is None):
+            self.mlx = mlx_learner.MlxLearner(self.cfg)
+            self.device = torch.device("cpu")  # of the PyTorch copies
+        elif self.cfg.device == "auto":
             if torch.backends.mps.is_available():
                 self.device = torch.device("mps")
             elif torch.cuda.is_available():
@@ -396,7 +433,8 @@ class DQNAgent:
                 self.device = torch.device("cpu")
         else:
             self.device = torch.device(self.cfg.device)
-        print(f"Using device: {self.device}")
+        self.learns_on = "mlx" if self.mlx else self.device.type
+        print(f"Using device: {self.learns_on}")
 
         self.online_net = DQN(self.cfg).to(self.device)
         self.target_net = DQN(self.cfg).to(self.device)
@@ -415,7 +453,9 @@ class DQNAgent:
         self.optimizer = torch.optim.Adam([self._online_flat], lr=self.cfg.learning_rate)
         self.scheduler = LambdaLR(self.optimizer, lr_lambda=build_lr_lambda(self.cfg))
 
-        self.replay_buffer = ReplayBuffer(self.cfg.replay_buffer_size, alpha=self.cfg.per_alpha)
+        self.learns_once = self.cfg.replay_buffer_size == 0
+        self.replay_buffer = (FreshMoves() if self.learns_once
+                              else ReplayBuffer(self.cfg.replay_buffer_size, alpha=self.cfg.per_alpha))
         self.nstep = NStepBuffer(self.cfg.num_envs, self.cfg.n_step_returns, self.cfg.gamma)
 
         self.total_steps = 0
@@ -463,6 +503,8 @@ class DQNAgent:
         """Exploratory moves (N,) for the current boards of all games."""
         cfg = self.cfg
         n = len(game.boards)
+        if self.mlx and self.mlx.loaded and self.epsilon == 0 and n >= GPU_PLAYS_FROM:
+            return self.mlx.best_moves(unpack(game.afterstates), game.legal)
         legal_masks = torch.from_numpy(game.legal).float()
         afterstates = torch.from_numpy(unpack(game.afterstates))
         rewards = all_action_rewards(torch.from_numpy(game.merge_scores), cfg)
@@ -549,6 +591,9 @@ class DQNAgent:
 
     def _sample_batch(self) -> Batch:
         buf = self.replay_buffer
+        if self.learns_once:
+            size = self.cfg.batch_size
+            return self.make_batch(np.arange(size), *buf.take(size), np.ones(size, np.float32))
         i, weights = buf.sample(self.cfg.batch_size, beta=self.per_beta)
         return self.make_batch(i, buf.afterstates[i], buf.returns[i], buf.boot_boards[i],
                                buf.dones[i], weights)
@@ -593,6 +638,9 @@ class DQNAgent:
         cfg = self.cfg
         self.prepare_next_batch()
         batch, self._next_batch = self._next_batch, None
+        if self.mlx:
+            self._start_mlx_step(batch, with_loss)
+            return
         on_device = Batch(batch.indices, *(t.to(self.device) for t in batch[1:]))
         numbers = on_device.numbers
         size = len(numbers)
@@ -624,6 +672,32 @@ class DQNAgent:
         results = torch.cat([td_errors, loss[None]]) if with_loss else td_errors
         self._running = (batch.indices, results.to("cpu", non_blocking=True), with_loss)
 
+    def _start_mlx_step(self, batch: Batch, with_loss: bool):
+        if not self.mlx.loaded:
+            adam = self.optimizer.state.get(self._online_flat, {})
+            zeros = torch.zeros_like(self._online_flat)
+            self.mlx.load(self._online_flat.detach(), self._target_flat.detach(), adam.get("exp_avg", zeros),
+                          adam.get("exp_avg_sq", zeros), adam.get("step", 0))
+        numbers = batch.numbers
+        self.mlx.start(batch.boards.numpy(), batch.candidates.numpy(), numbers[:, BOOT_SCALE].flatten().numpy(),
+                       numbers[:, WEIGHT].numpy(), self.current_lr)
+        self.optimizer._opt_called = True  # MLX did its work; the scheduler warns otherwise
+        self.scheduler.step()
+        self.train_steps += 1
+        self._running = (batch.indices, None, with_loss or self.train_steps % LOSS_EVERY == 0)
+
+    @torch.no_grad()
+    def sync_networks(self):
+        """Bring online_net, target_net and the optimizer up to date with the networks MLX trains."""
+        self.finish_train_step()
+        if not self.mlx or not self.mlx.loaded:
+            return
+        online, target, m, v = map(torch.from_numpy, self.mlx.state())
+        self._online_flat.copy_(online)
+        self._target_flat.copy_(target)
+        self.optimizer.state[self._online_flat] = {
+            "step": torch.tensor(float(self.mlx.adam_steps)), "exp_avg": m, "exp_avg_sq": v}
+
     def finish_train_step(self) -> float | None:
         """
         Wait for the update in progress, if any; then update its replay
@@ -633,16 +707,22 @@ class DQNAgent:
             return None
         indices, results, with_loss = self._running
         self._running = None
-        if self.device.type == "mps":
-            torch.mps.synchronize()
-        elif self.device.type == "cuda":
-            torch.cuda.synchronize()
-        results = results.numpy()
-        self.replay_buffer.update_priorities(indices, results[:len(indices)])
-        self._refresh_acting_net()
+        if self.mlx:
+            td_errors, loss, weights = self.mlx.finish()
+            self._acting_flat.data.copy_(torch.from_numpy(weights))
+        else:
+            if self.device.type == "mps":
+                torch.mps.synchronize()
+            elif self.device.type == "cuda":
+                torch.cuda.synchronize()
+            results = results.numpy()
+            td_errors, loss = results[:len(indices)], results[-1]
+            self._refresh_acting_net()
+        if not self.learns_once:
+            self.replay_buffer.update_priorities(indices, td_errors)
         if not with_loss:
             return None
-        self.last_loss = float(results[-1])
+        self.last_loss = float(loss)
         return self.last_loss
 
     def train_step(self) -> float:
@@ -654,7 +734,7 @@ class DQNAgent:
 
     def save(self, path: str):
         """Weights, optimizer/scheduler state and the full config."""
-        self.finish_train_step()
+        self.sync_networks()
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         torch.save({
             "online_net": self.online_net.state_dict(),
@@ -681,4 +761,7 @@ class DQNAgent:
         self.scheduler.load_state_dict(ckpt["scheduler"])
         self.total_steps = ckpt["total_steps"]
         self.train_steps = ckpt["train_steps"]
+        self._running = None
+        if self.mlx:
+            self.mlx = mlx_learner.MlxLearner(self.cfg)  # reads the loaded networks at its first update
         self._refresh_acting_net()

@@ -49,6 +49,16 @@ def encode_boards_gpu_log2(boards_log2: torch.Tensor, num_channels: int = 16) ->
     return encoded
 
 
+def one_view(boards_log2: torch.Tensor) -> torch.Tensor:
+    """fast_game.one_view for (N, 4, 4) log2 boards: the same one of the 8 turned and mirrored views for all of them."""
+    sides = (boards_log2.long(), boards_log2.long().transpose(1, 2))
+    views = torch.stack([torch.rot90(side, k, (1, 2)) for side in sides for k in range(4)], dim=1).flatten(2)
+    shifts = torch.arange(60, -4, -4, device=views.device)
+    # Packed as in fast_game.py. Those codes have no sign; flipping the top bit gives signed numbers the same order.
+    codes = (views << shifts).sum(dim=2) ^ torch.iinfo(torch.int64).min
+    return views[torch.arange(len(views), device=views.device), codes.argmax(dim=1)].reshape(-1, 4, 4)
+
+
 # ── NoisyLinear (Factorized Gaussian Noise) ───────────────────────────
 
 class NoisyLinear(nn.Module):
@@ -138,6 +148,63 @@ def resample_noise(layers: list[NoisyLinear]):
 
 # ── Afterstate value network ──────────────────────────────────────────
 
+class BoardAttention(nn.Module):
+    """
+    A value network in which every cell looks at all 16 cells and learns which
+    of them matter to it.
+
+    A cell starts as "what tile is here" + "which cell is this", each a learned
+    list of numbers. The meaning of a tile is shared by all cells: with a list of
+    its own for every tile in every cell, the network learned far worse. Then,
+    twice: each cell mixes in what it finds in the others, in 4 different ways,
+    and works on the result by itself. At the end every cell passes on a few
+    numbers, and two linear layers turn those into the value.
+
+    How much cell a looks at cell b depends on both tiles and on a learned habit
+    for that pair of cells, which starts at "no preference".
+    """
+
+    HEADS, ROUNDS, CELLS = 4, 2, 16
+
+    def __init__(self, cfg: Config):
+        super().__init__()
+        d, kept, hidden = cfg.attention_sizes()
+        cells = self.CELLS
+
+        def matrix(rows, columns, std):
+            return nn.Parameter(torch.randn(rows, columns) * std)
+
+        def zeros(*shape):
+            return nn.Parameter(torch.zeros(shape))
+
+        def he(rows, columns):
+            return matrix(rows, columns, math.sqrt(2 / columns))
+
+        self.tile, self.place = matrix(cfg.num_channels, d, 1), matrix(cells, d, 1)
+        self.rounds = nn.ModuleList()
+        for _ in range(self.ROUNDS):  # each round starts by changing nothing
+            self.rounds.append(nn.ParameterList([
+                matrix(d, d, d ** -0.5), matrix(d, d, d ** -0.5), matrix(d, d, d ** -0.5), zeros(d, d),
+                zeros(self.HEADS, cells * cells), he(2 * d, d), zeros(2 * d), zeros(d, 2 * d)]))
+        self.ending = nn.ParameterList([he(kept, d), zeros(kept), he(hidden, cells * kept), zeros(hidden),
+                                        he(1, hidden), zeros(1)])
+
+    def forward(self, one_hot: torch.Tensor) -> torch.Tensor:
+        """(batch, 16, 4, 4) → (batch, 1)."""
+        def norm(x):
+            return F.layer_norm(x, x.shape[-1:])
+
+        x = one_hot.flatten(2).transpose(1, 2) @ self.tile + self.place  # (batch, 16 cells, d)
+        for query, key, value, out, habit, widen, bias, narrow in self.rounds:
+            q, k, v = (F.linear(norm(x), w).unflatten(2, (self.HEADS, -1)).transpose(1, 2) for w in (query, key, value))
+            seen = F.scaled_dot_product_attention(norm(q), norm(k), v, attn_mask=habit.view(self.HEADS, self.CELLS, self.CELLS))
+            x = x + F.linear(seen.transpose(1, 2).flatten(2), out)
+            x = x + F.linear(F.linear(norm(x), widen, bias).relu(), narrow)
+        keep, keep_bias, w1, b1, w2, b2 = self.ending
+        x = F.linear(norm(x), keep, keep_bias).relu().flatten(1)
+        return F.linear(F.linear(norm(x), w1, b1).relu(), w2, b2)
+
+
 class DQN(nn.Module):
     """
     CNN mapping a one-hot afterstate to its value quantiles.
@@ -153,6 +220,13 @@ class DQN(nn.Module):
     def __init__(self, cfg: Config | None = None):
         super().__init__()
         cfg = cfg or Config()
+        self.attention = BoardAttention(cfg) if cfg.network == "attention" else None
+        if self.attention is not None:
+            self.num_quantiles = 1
+            return
+        if cfg.network == "cnn22":
+            self._build_cnn22(cfg)
+            return
 
         self.conv = nn.Sequential(
             nn.Conv2d(cfg.num_channels, cfg.conv_filters, kernel_size=2),
@@ -200,8 +274,29 @@ class DQN(nn.Module):
             taus = torch.arange(0, self.num_quantiles, dtype=torch.float32)
             self.register_buffer("taus", (2 * taus + 1) / (2 * self.num_quantiles))
 
+    def _build_cnn22(self, cfg: Config):
+        """The network of Matsuzaki (2021): two convolutions, 4→3→2, and three linear layers."""
+        a, b, c, d = cfg.published_sizes()
+        outputs = board_total.OUTPUTS if cfg.value_target == "board_total" else 1
+        self.num_quantiles = 1
+        self.conv = nn.Sequential(nn.Conv2d(cfg.num_channels, a, kernel_size=2), nn.ReLU(),
+                                  nn.Conv2d(a, b, kernel_size=2), nn.ReLU())
+        if cfg.layer_norm:
+            self.value_stream = nn.Sequential(
+                nn.LayerNorm(4 * b, elementwise_affine=False), nn.Linear(4 * b, c), nn.ReLU(),
+                nn.LayerNorm(c, elementwise_affine=False), nn.Linear(c, d), nn.ReLU(), nn.Linear(d, outputs))
+            for p in self.parameters():
+                nn.init.kaiming_normal_(p, nonlinearity="relu") if p.dim() > 1 else nn.init.zeros_(p)
+            return
+        self.value_stream = nn.Sequential(nn.Linear(4 * b, c), nn.ReLU(), nn.Linear(c, d), nn.ReLU(),
+                                          nn.Linear(d, outputs))
+        for p in self.parameters():
+            nn.init.trunc_normal_(p, std=0.1, a=-0.2, b=0.2)
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """(batch, 16, 4, 4) → (batch, N) outputs: quantiles, one value, or one per mark."""
+        if self.attention is not None:
+            return self.attention(x)
         features = self._conv_as_matmul(x) if x.device.type == "cpu" else self.conv(x)
         return self.value_stream(features.flatten(start_dim=1))
 
@@ -214,13 +309,17 @@ class DQN(nn.Module):
         Conv2d is faster.
         """
         x = x.permute(0, 2, 3, 1)  # channels last
-        for conv, norm in zip(self.conv[0::3], self.conv[1::3]):
-            if conv.padding[0]:
-                x = F.pad(x, (0, 0, 1, 1, 1, 1))
-            patches = torch.cat([x[:, :-1, :-1], x[:, :-1, 1:], x[:, 1:, :-1], x[:, 1:, 1:]], dim=-1)
-            x = F.linear(patches, conv.weight.permute(0, 2, 3, 1).flatten(1), conv.bias)
-            x = F.layer_norm(x, x.shape[1:], norm.weight.permute(1, 2, 0),
-                             norm.bias.permute(1, 2, 0), norm.eps).relu()
+        for layer in self.conv:
+            if isinstance(layer, nn.Conv2d):
+                if layer.padding[0]:
+                    x = F.pad(x, (0, 0, 1, 1, 1, 1))
+                patches = torch.cat([x[:, :-1, :-1], x[:, :-1, 1:], x[:, 1:, :-1], x[:, 1:, 1:]], dim=-1)
+                x = F.linear(patches, layer.weight.permute(0, 2, 3, 1).flatten(1), layer.bias)
+            elif isinstance(layer, nn.LayerNorm):
+                x = F.layer_norm(x, x.shape[1:], layer.weight.permute(1, 2, 0),
+                                 layer.bias.permute(1, 2, 0), layer.eps)
+            else:
+                x = x.relu()
         return x.permute(0, 3, 1, 2)
 
     def noisy_layers(self) -> list[NoisyLinear]:

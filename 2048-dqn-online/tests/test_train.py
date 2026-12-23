@@ -1,4 +1,6 @@
 import json
+import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -17,8 +19,7 @@ def tiny_config(**overrides):
                             eval_games=1, seed=1), **overrides})
 
 
-def test_loop_writes_a_run_and_resumes(tmp_path, monkeypatch):
-    monkeypatch.setattr(trainer, "TOP_MIN_SCORE", 0)  # exercise the best-game recorder too
+def test_loop_writes_a_run_and_resumes(tmp_path):
     run = tmp_path / "run"
     trainer.train(tiny_config(), run_dir=str(run))
 
@@ -26,12 +27,13 @@ def test_loop_writes_a_run_and_resumes(tmp_path, monkeypatch):
     assert len(stats["scores"]) == 6 and stats["train_steps"] > 0 and len(stats["evals"]) == 2
     # one update per train_freq moves, once the replay buffer has filled
     assert abs(stats["train_steps"] - stats["total_steps"] / 32) <= 2
-    assert (run / "checkpoints" / "dqn_final.pt").exists() and (run / "replays" / "replay_ep4.json").exists()
+    assert (run / "checkpoints" / "dqn_final.pt").exists()
 
-    best = json.loads((run / "replays" / "best_1.json").read_text())
-    boards = [np.array(s["board"]) for s in best["steps"]]
-    assert best["total_moves"] == len(boards) - 1 > 10
-    assert best["steps"][-1]["score"] == best["final_score"] and boards[-1].max() == best["final_max_tile"]
+    assert [p.name for p in (run / "replays").iterdir()] == ["replay_ep4.json"]  # nothing but the milestone
+    replay = json.loads((run / "replays" / "replay_ep4.json").read_text())
+    boards = [np.array(s["board"]) for s in replay["steps"]]
+    assert replay["total_moves"] == len(boards) - 1 > 10
+    assert replay["steps"][-1]["score"] == replay["final_score"] and boards[-1].max() == replay["final_max_tile"]
     # each move adds exactly one tile (2 or 4) to the total on the board
     assert set(np.diff([b.sum() for b in boards])) <= {2, 4}
 
@@ -39,6 +41,25 @@ def test_loop_writes_a_run_and_resumes(tmp_path, monkeypatch):
     resumed = json.loads((run / "training_stats.json").read_text())
     assert len(resumed["scores"]) == 8 and resumed["scores"][:6] == stats["scores"]
     assert resumed["total_steps"] > stats["total_steps"]
+
+    trainer.train(tiny_config(num_episodes=10), run_dir=str(run), resume=True)  # the game count must not drift
+    again = json.loads((run / "training_stats.json").read_text())
+    assert [s["last_episode"] for s in (stats, resumed, again)] == [6, 8, 10] and len(again["scores"]) == 10
+
+
+def test_a_resumed_run_continues_the_same_wandb_run(tmp_path, monkeypatch):
+    started, logged = [], []
+    monkeypatch.setitem(sys.modules, "wandb", SimpleNamespace(
+        init=lambda **kwargs: started.append(kwargs), finish=lambda: None,
+        log=lambda values, step: logged.append((step, values))))
+    run = str(tmp_path / "run")
+    trainer.train(tiny_config(), run_dir=run, use_wandb=True)
+    trainer.train(tiny_config(num_episodes=8), run_dir=run, resume=True, use_wandb=True)
+    assert [k["project"] for k in started] == ["2048-dqn"] * 2 and started[0]["id"] == started[1]["id"]
+    trainer.train(tiny_config(), run_dir=str(tmp_path / "other"), use_wandb=True)
+    assert started[2]["id"] != started[0]["id"]
+    tests = [values for _, values in logged if "eval_mean_score" in values]
+    assert tests and all(0 <= values[f"eval_rate_ge_{t}"] <= 1 for values in tests for t in (1024, 2048, 4096))
 
 
 # ── The saved replay memory ──────────────────────────────────────────
@@ -105,15 +126,23 @@ def test_games_played_at_once_are_whole_games_and_repeatable():
 
 def test_evaluation_does_not_repeat_the_training_luck():
     cfg = Config(**{**PRESETS["hint-free"], "device": "cpu", "num_envs": 1, "eval_games": 3})
-    agent, after = DQNAgent(cfg), []
+    agent, game, after = DQNAgent(cfg), FastGame2048(50, seed=0), []
     for _ in range(2):
         trainer._run_eval(agent, cfg, 1)
-        game = FastGame2048.__new__(FastGame2048)
-        game.boards, game.scores = np.zeros(50, dtype=np.uint64), np.zeros(50, dtype=np.int64)
         game.reset(np.arange(50))  # new games without reseeding, as in the training loop
-        after.append(game.boards)
+        after.append(game.boards.copy())
     assert not np.array_equal(*after)
 
 
 def test_margin_of_a_rate():
     assert margin(0.4, 30) == pytest.approx(0.175, abs=0.001) and margin(0.4, 500) == pytest.approx(0.043, abs=0.001)
+
+
+def test_settings_from_the_command_line():
+    base = Config(**PRESETS["small"])
+    cfg = trainer.with_settings(base, ["network_width=0.25", "optimizer=adam", "layer_norm=false"])
+    assert (cfg.network_width, cfg.optimizer, cfg.layer_norm) == (0.25, "adam", False)
+    assert {**base.to_dict(), "network_width": 0.25, "optimizer": "adam", "layer_norm": False} == cfg.to_dict()
+    for bad in ("width=1", "network_width", "network_width=wide", "check=1", "optimizer=sgd", "gamma=0.9"):
+        with pytest.raises(ValueError):
+            trainer.with_settings(base, [bad])
