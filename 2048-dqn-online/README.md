@@ -70,6 +70,10 @@ model.py         afterstate value CNN, NoisyLinear, one-hot encoding
 board_total.py   hint-free version: how big the sum of all tiles will get, its targets and loss
 policy.py        greedy move selection (depth 0 / 1-ply lookahead) used by eval, replays, web
 agent.py         replay buffer, n-step targets, TD update, checkpoints
+mlx_learner.py   the hint-free version's update on Apple's GPU (optional, 2.4× faster)
+published.py     the setup of Matsuzaki (2021) as a baseline, and the changes of "small" and "attention"
+shared_corners.py  scores the training moves of "small" on Apple's GPU, each different part of a board only once
+stretches.py     the relay: a network for each stretch of the game, trained from the last stretch to the first
 train.py         training loop (writes runs/<name>/)
 evaluate.py      seeded, noise-free evaluation
 play.py          terminal viewer
@@ -119,7 +123,19 @@ score(s, a) = Σ_m P(total reaches mark m | x(s, a)) · (distance from the mark 
 - **Nothing is discounted.** A mark that has been reached counts as certain, so the network only learns about later ones.
 - **No random moves or noise once learning starts.** The random new tiles already show it different boards. Only the moves before the first update are random, because a new network has no opinion yet.
 
-The rest is the same DQN: Double DQN, 5-step returns, prioritized replay, target network and the same learning settings. The formulas are in `board_total.py`, and `tests/test_board_total.py` checks them against slow code written straight from the definitions.
+- **Every move is learned from once.** There is no replay memory. 1,024 games run side by side, and every 256 new moves are learned from and then forgotten.
+
+The first full run kept the memory and went over each move about 32 times. It got worse after 400,000 moves: it expected ever longer games while its real ones got no longer. Short trainings from scratch, with one change each, pointed at the repetition (scores from 500 test games):
+
+| Each move is learned from | Score after 500,000 moves | Later | Expected final total against the real one, at the end |
+|---|---|---|---|
+| about 32 times | 3,503 | 3,325 after 0.6 million | 798, really 570 |
+| about 8 times | 6,150 | 5,940 after 0.8 million | 695, really 899, and rising while the score stood still |
+| about once, learning rate 0.0005 | 2,231 | 5,340 after 1.6 million, still rising | 369, really 859 |
+
+Learning once needs more moves, but without a memory the trainer plays about 30 times as many per second.
+
+The rest is the same DQN: Double DQN, 5-step returns and a target network. The formulas are in `board_total.py`, and `tests/test_board_total.py` checks them against slow code written straight from the definitions.
 
 These choices were compared on a stand-in: a small lookup-table learner on the real 4×4 game, 25 million moves each, then 1,000 test games. It is not the network, so it shows which ideas are sound, not how strong the network will get. Rows with two numbers are two separate runs.
 
@@ -133,14 +149,122 @@ These choices were compared on a stand-in: a small lookup-table learner on the r
 | Board total, 0.5% random moves | 94%, 94% | 38%, 40% |
 | Board total, 2% random moves | 84%, 84% | 27%, 24% |
 
-`hint-free-points` is the same setup scored by the game's points, for a fair comparison on the network. Both stop after 24 million moves (twice the v10 run) instead of a number of games, because better players play longer games. That is about 15 hours on an M1 Pro. If the results are still improving, `--resume --moves 36000000` carries on and spreads the learning-rate decay over the new length. Compare runs on the rates for 1024, 2048 and 4096; 256 says little, since a fixed order of moves reaches it in half of all games.
+`hint-free-points` is the same setup scored by the game's points, for a fair comparison on the network. Both stop after 400 million moves instead of a number of games, because better players play longer games. For the hint-free version that is about 3 hours on an M1 Pro with MLX. If the results are still improving, `--resume --moves 600000000` carries on and spreads the learning-rate decay over the new length. Compare runs on the rates for 1024, 2048 and 4096; 256 says little, since a fixed order of moves reaches it in half of all games.
+
+## Published baseline
+
+`--preset published` rebuilds the setup of K. Matsuzaki, [Developing Value Networks for Game 2048 with Reinforcement Learning](https://doi.org/10.2197/ipsjjip.29.336) (2021), to have a known result to match: 2048 in 92.6% of games, 4096 in 77.4% and 8192 in 32.4% after 24 hours on an RTX 2080 Ti, about 67 million moves (experiment 1, "batch1K").
+
+It is a plain recipe. One network with 2.9 million weights predicts the game points still to come, and the value of each chosen move is the target for the position before it. Every move is learned from once, in batches of 1,024, with a fixed learning rate. It gets no advice on how to play, but it does learn from the game's points, so it is a baseline and not the hint-free version.
+
+Two things differ from the paper, or are not stated there: the moves of a batch come from 1,024 games side by side instead of 5, and the biases start out random like the other weights. `network_width` shrinks the network the way the paper does (0.75, 0.5 or 0.25). The code is in `published.py`; `tests/test_published.py` checks it against the paper's formula, its network sizes and PyTorch's own optimizer.
+
+## Smaller network
+
+`--preset small` changes that recipe so that a network with a quarter of the weights (730,241 instead of 2,902,273) learns more from each move. It still learns from the game's points and gets no advice on how to play. Each change is a setting in `config.py` that is off in the published setup:
+
+- **Steady inputs** (`layer_norm`). The inputs of both hidden layers are brought to mean 0 and spread 1. The published recipe reached 4096 here, then collapsed from 28,539 to 481 points within three million moves; none of the training runs reported here has collapsed that way.
+- **One view of the board** (`one_view`). Turned and mirrored boards are the same position, so the network always sees the same one of the eight.
+- **Muon** (`optimizer`, `muon_rate`) for the weight matrices, with a learning rate that eases down over the run.
+- **Averaged weights** (`average_decay`). Tests and saved networks use a running average of recent weights; practice uses the latest.
+- **Restarts** (`restart_share`). Half of the games start over from the middle of their own last play, as in the paper's experiment 5, to practise late positions.
+
+After about 67 million moves, averaged over five runs each, choosing moves without looking ahead:
+
+| | Weights | Average score | 2048 | 4096 | 8192 | 16384 |
+|---|---|---|---|---|---|---|
+| `--preset small` | 730,241 | 118,294 ± 16,101 | 97.2% | 90.0% | 60.5% | 3.8% |
+| Paper, with restarts (table 8) | 2,902,273 | 101,782 ± 7,811 | 94.1% | 78.7% | 46.3% | 4.8% |
+
+± is the spread between runs. They differ a lot (106,496 to 145,756), so this shows that a quarter of the weights is enough to match the paper at this length, not that it does better. A run takes about 16 minutes on an M1 Pro. Three of the five were made with a test script that uses the same recipe, two with this preset. The paper lists the best of the last five snapshots of each run, on 300 games; here it is the final network, on 500 games.
+
+The same recipe with the paper's full-size network (`--preset small --set network_width=1.0`, about 66 minutes) needs fewer moves for the same score:
+
+| 2,902,273 weights | Moves | Average score | 2048 | 4096 | 8192 | 16384 |
+|---|---|---|---|---|---|---|
+| This recipe, three runs | 67 million | 154,910 ± 9,155 | 97.9% | 93.5% | 74.6% | 22.6% |
+| Paper, best run after 24 h (table 10) | about 67 million | 123,160 | 95.9% | 86.8% | 57.1% | 10.8% |
+| Paper, best run after 48 h | about 140 million | 130,239 | 95.6% | 85.0% | 61.8% | 15.9% |
+| Paper, best run after 72 h | about 210 million | 165,093 | 96.3% | 90.3% | 71.4% | 28.2% |
+
+The three runs scored 161,145, 159,186 and 144,400. The paper averaged 114,108 over its five runs after 24 hours. It also started some games with big tiles on the board, which these runs do not. Its moves are worked out from its 700 million in 240 hours.
+
+Neither network matches the paper's longest training: 228,100 on average after about 630 million moves, with the large network and some games started from big tiles. Later work by the same group goes further with a network of 2.93 million weights: 248,575 after 1,800 million moves, 337,168 after another 250 million with exact averages over the next tile ([Wang and Matsuzaki, 2026](https://doi.org/10.1109/TG.2025.3606517)), and 364,083 with a further stage of 2,500 million moves ([Wang, 2025](https://doi.org/10.32149/0002000372)). These are their best checkpoints, each averaged over four runs. Training the small network for 215 million moves stopped improving at about 135,000.
+
+### Attention
+
+`--preset attention` keeps the recipe and replaces the network with a smaller one of 303,889 weights, about a tenth of the paper's. Each of the 16 cells is described by a learned list of numbers for its tile and one for its place. In two rounds every cell then looks at all the others and takes in what matters to it, before two ordinary layers give the value. All cells share the same tile descriptions; without that, short tests scored nearly 30% lower.
+
+The first full run, 67 million moves in 99 minutes, averaged 143,415 over 500 games: 2048 in 96.4%, 4096 in 89.6%, 8192 in 68.4% and 16384 in 17.8%. That is one run, and runs differ a lot (see above), so it is not yet a result to compare with the averages. The code is checked in `tests/test_attention.py`.
+
+### Averaging over the next tile
+
+`--set full_width=True` changes the target of every position. It becomes the exact average over every tile that could come next, as in Wang and Matsuzaki's refining stage, instead of depending on the one tile that did come. Each move takes about 1.5 times as long to learn from. The code is checked in `tests/test_full_width.py`.
+
+Its effect was measured by continuing the full-size network (161,145 on average after 67M moves) for 30M more moves, once with it and once without. Both runs had the same starting weights, saved games, learning rate and number of moves. Averages over 1,000 games without lookahead:
+
+| | Average | 8192 | 16384 | 32768 |
+|---|---|---|---|---|
+| Without full-width | 165,139 ± 2,580 | 77% | 27% | 0% |
+| With full-width | 247,595 ± 3,157 | 91% | 60% | 0% |
+
+A separate checker with its own copy of the rules gave the second network 242,213 ± 5,843 over 300 games. This is one pair of runs from one starting network. The published best with the same number of weights is still well ahead: 337,168 after 2,250M moves, with 32768 in 20% of games.
+
+### Resuming and settings
+
+Checkpoints of these runs also hold the games in progress (`games.npz`). Without them a resumed run starts all its games together, practises early positions only and forgets the late ones: 8192 fell from 50% of games to 1%. Checkpoints saved without that file get a warm-up instead, 10,000 moves per game without learning.
+
+`--set NAME=VALUE` changes any setting of a new run, for example `--preset small --set network_width=0.25`. The code is checked in `tests/test_small.py`.
+
+## Relay
+
+`stretches.py` makes 32768 in about 30% of games. The best single network here made it once in 2,000. The relay plays without looking ahead, learns only from the game's points, and gets no advice on how to play.
+
+Every move adds a 2 or a 4 and merging changes no sum, so the sum of all tiles rises by exactly 2 or 4 per move, whatever the agent does. That makes it a clock. The relay cuts the game at six of its readings and trains one network for each stretch. The networks are trained **from the last stretch to the first**: the games of a stretch stop at its end, and the finished, frozen network of the next stretch says what the boards there are worth, averaged exactly over every tile that could come. Practice starts from the opening or from boards the agent reached by itself in earlier games.
+
+The full-size network above lost most of its games in the moves before a big merge, when the board is full of large tiles, and hardly any just after one. So the cuts sit a little after the big merges. They were chosen by hand from where the games ended: 4,224, 8,448, 16,640, 24,832, 28,928 and 33,024.
+
+Averages over new games from the opening, without lookahead:
+
+| | Weights | Moves of training | Games | Average | 16384 | 32768 |
+|---|---|---|---|---|---|---|
+| One network (full-width, above) | 2.9M | 97M | 1,500 | 247,632 ± 2,608 | 60% | 0% |
+| The same network with more practice | 2.9M | 357M | 2,000 | 300,792 ± 2,261 | 78% | 0.05% |
+| Relay of six, first round | 10.9M | 417M | 2,000 | 337,038 ± 3,804 | 72% | 22.8% |
+| Relay of six, second round | 10.9M | 587M | 2,000 | 371,328 ± 3,801 | 79% | 29.5% |
+| **Relay of seven** | 13.8M | 617M | 2,000 | **377,299 ± 3,731** | 80% | **30.0%** |
+| [Wang and Matsuzaki, 2026](https://doi.org/10.1109/TG.2025.3606517) | 2.93M | 2,250M | 300 | 337,168 | 74% | 19.7% |
+| [Wang, 2025](https://doi.org/10.32149/0002000372) | 2.93M | up to 4,750M | 300 | 364,083 | 78% | 23.3% |
+
+The second row checks how much of this is only practice. The relay of the second round had 490M moves on top of the first row, two thirds of them with half-size networks. The single network got about the same computing time, 260M more full-size moves. It gained 53,000 points and makes 16384 as often as that relay, but almost never 32768, and stays 70,000 points behind. So practice alone does not explain the relay's lead. How much of it comes from having more weights was not measured.
+
+A separate checker with its own copy of the rules played the relays again on other games: 600 for the six of the second round, 380,130 ± 6,903 with 32768 in 30.7%, and 600 for the seven, 367,618 ± 6,715 with 32768 in 27.5%. All 3,100 games of the seven together, with the 500 mentioned below, average 376,625 ± 2,979, with 32768 in 29.8%.
+
+What to keep in mind:
+
+- **One run.** The relay was trained once. How much a second one would differ is not known, and single networks differ a lot from run to run (see above). ± is the error from the number of games only. The papers' numbers are the best of many checkpoints, each averaged over four runs with 75 games per run. Those runs differ a lot: by a standard deviation of 35,718 around the 364,083. So the relay's lead over that number is smaller than what separates one run from another.
+- **More weights, fewer moves.** Only one network plays at a time, but together they have almost five times the weights of the published network.
+- **Not counted:** games played to collect starting boards or to test, and 150 million moves of experiments that were dropped.
+- The networks were trained with test scripts that take the same steps as `stretches.py`; playing the seven with `stretches.py` gave 384,734 ± 7,296 over 500 other games, with 32768 in 31.6%. The trained networks are not in this repository.
+
+Networks for separate stages, starting boards from the agent's own games ([Yeh et al., 2016](https://arxiv.org/abs/1606.07374); [Jaśkowski, 2016](https://arxiv.org/abs/1604.05085)) and exact averages over the next tile (Wang and Matsuzaki) are earlier work. Kaneko and Yamashita [solved the 4×3 board exactly](https://arxiv.org/abs/2510.04580) by going backwards through the same clock, without learning. To our knowledge, this is the first 2048 learner that trains its stages from last to first, each one learning at its end from the frozen network of the next.
+
+```bash
+python stretches.py collect --networks A.pt --cuts --at 24832 --games 2000 --out late.npz
+python stretches.py train --run-dir runs/late --starts late.npz --end 33024 --moves 60000000
+python stretches.py play --networks A.pt runs/late/stretch.pt --cuts 24832 --games 1000
+```
+
+The code is checked in `tests/test_stretches.py`.
 
 ## Training speed
 
-Training runs at about 480 moves per second on an M1 Pro, against about 205 before (same settings, timed back to back on a throwaway network). The learning step was 81% of the time and the game engine 8%, so most of the gain comes from learning:
+Training runs at about 480 moves per second on an M1 Pro, against about 205 before (same settings, timed back to back on a throwaway network). With a replay memory the hint-free version reaches about 1,080 with MLX, against 440 without; learning from every move once, it reaches about 39,000. The learning step was 81% of the time and the game engine 8%, so most of the gain comes from learning:
 
 - **Fewer GPU calls per update.** All weights live in one buffer, so clipping, Adam and the target update handle one tensor. The quantile-loss gradient is written out instead of traced by autograd. Rewards, Φ and move rules are worked out on the CPU, and moves the rules can never pick are not evaluated.
 - **Play on the CPU, learn on the GPU, at the same time.** On the CPU the network's convolutions are computed as matrix multiplies: same weights and outputs, 15–20× faster than PyTorch's `Conv2d` on an M1 Pro.
+- **MLX for the hint-free version.** More than half of each PyTorch update on Apple's GPU is the cost of handing over many small jobs. `mlx_learner.py` compiles the whole update into one, which takes 7 ms instead of 17. It is used when the `mlx` package is installed (`--device mps` forces PyTorch), gives the same update up to rounding, and shares its checkpoints with the PyTorch version, so `--resume` works across both.
+- **Shared corners for `--preset small`.** Its network looks at a board as four 3×3 corners, and the boards that can follow 1,024 games share most of theirs. `shared_corners.py` works out each different corner once and answers with one pass what took two: the move to play, and the average over the next tile. Muon's step also takes a shorter route to the same result (`gram_direction` in `published.py`). Full-size network with full-width: 18,000 moves per second instead of 8,200; without full-width 27,000 instead of 18,900. The 730,241-weight network: 59,600 instead of 27,200, and 84,900 instead of 66,900. In 40 updates from trained networks, playing the same games as the old code, no target differed by more than 0.15 points. It needs MLX and is chosen automatically; other settings keep the plain way. `tests/test_shared_corners.py` compares the two.
 - **Compiled engine.** `fast_game.py` plays about 2 million moves per second with the 16 games used in training, and 12 million with 4,096 games, on one core.
 
 One update from the same weights, batch and noise gives the same result as the old code up to float rounding; `tests/reference.py` keeps the old formulas and the tests compare against them. One thing does differ: moves are chosen, and replay batches drawn, while the previous update is still running, so they use weights and priorities that are one update old. Random numbers are also drawn differently, so a seed does not reproduce a run made with the old code.
@@ -160,7 +284,7 @@ These fixes came out of a review of v1–v10:
 - **Lookahead in the web app**, sharing one implementation (`policy.py`) with evaluation.
 - **Web hardening.** Input validation (JSON 400s instead of 500s), sessions that expire after 30 idle minutes and are capped at 500, a production server (waitress), `weights_only=True` checkpoint loading, swipe controls.
 - **Removed:** unused D4 symmetry augmentation (it also conflicted with the corner strategy), the Dueling Q-network path, the old `serve.py`/`viewer.html` viewer (use `web/app.py --checkpoint … --replays …`), and the duplicate copy of the code under `2048 Local Training/`.
-- **Replays:** top-5 replays recorded during training used to contain only the first and last board; they now record every move.
+- **Replays:** training no longer records its five best games; it keeps one replay every `replay_freq` games, and `replay.py` records more from any checkpoint.
 
 The pre-fix code is the first commit in this repository.
 
@@ -217,4 +341,4 @@ API: `POST /api/move {"board": 4×4}` (the move, the score of each option the mo
 
 ## Requirements
 
-Python 3.10+, PyTorch 2.1+, NumPy, Flask 3, waitress; numba, tqdm and matplotlib for training and plots; pytest for tests. The web app does not need numba. Training uses Apple Silicon (MPS) or CUDA when available; inference runs on CPU.
+Python 3.10+, PyTorch 2.1+, NumPy, Flask 3, waitress; numba, tqdm and matplotlib for training and plots; pytest for tests. The web app does not need numba. Training uses Apple Silicon (MPS, or MLX for the hint-free version) or CUDA when available; inference runs on CPU.

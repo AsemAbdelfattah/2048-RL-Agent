@@ -25,7 +25,7 @@ from fast_game import FastGame2048, unpack
 from game import Game2048
 from policy import Policy
 
-TILE_MILESTONES = (512, 1024, 2048, 4096, 8192)
+TILE_MILESTONES = (512, 1024, 2048, 4096, 8192, 16384, 32768)
 
 
 def play_game(policy: Policy, seed: int, depth: int = 0) -> dict:
