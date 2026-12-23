@@ -230,7 +230,7 @@ Averages over new games from the opening, without lookahead:
 |---|---|---|---|---|---|---|
 | One network (full-width, above) | 2.9M | 97M | 1,500 | 247,632 ± 2,608 | 60% | 0% |
 | The same network with more practice | 2.9M | 357M | 2,000 | 300,792 ± 2,261 | 78% | 0.05% |
-| Relay of six, first round | 10.9M | 387M | 2,000 | 337,038 ± 3,804 | 72% | 22.8% |
+| Relay of six, first round | 10.9M | 417M | 2,000 | 337,038 ± 3,804 | 72% | 22.8% |
 | Relay of six, second round | 10.9M | 587M | 2,000 | 371,328 ± 3,801 | 79% | 29.5% |
 | **Relay of seven** | 13.8M | 617M | 2,000 | **377,299 ± 3,731** | 80% | **30.0%** |
 | [Wang and Matsuzaki, 2026](https://doi.org/10.1109/TG.2025.3606517) | 2.93M | 2,250M | 300 | 337,168 | 74% | 19.7% |
