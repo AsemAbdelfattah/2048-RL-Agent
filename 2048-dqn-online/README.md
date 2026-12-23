@@ -1,10 +1,10 @@
 # 2048 DQN
 
-A deep reinforcement learning agent for 2048, plus a web app where you can watch it play or play against it from the same starting board.
+A deep reinforcement learning agent for 2048, plus a web app that shows how it chooses its moves, lets you play against it from the same starting board, and explains how it learned.
 
 The agent learns the value of **afterstates** (the board after a move, before the random tile appears) with a small CNN, using Double DQN, n-step returns, prioritized replay, distributional (QR-DQN) outputs and NoisyNets exploration. It also gets human help: a potential function that favours the "biggest tile in the top-right corner" strategy, and two hand-written move rules (avoid DOWN; favour UP and RIGHT).
 
-There is also a [hint-free version](#hint-free-version) without any of that help. It learns the chance of reaching each tile. It has not had a full training run yet.
+There is also a [hint-free version](#hint-free-version) without any of that help. It learns how big the sum of all tiles will get before the game ends. It has not had a full training run yet.
 
 ## Results
 
@@ -67,7 +67,7 @@ fast_game.py     compiled engine used for training: one 64-bit integer per board
 gpu_game.py      tensor engine: 65,536-entry row lookup tables, used by policy.py
 rewards.py       move rewards, corner-strategy potential Φ, move-rule prior
 model.py         afterstate value CNN, NoisyLinear, one-hot encoding
-tile_chances.py  hint-free version: chance of reaching each tile, its targets and loss
+board_total.py   hint-free version: how big the sum of all tiles will get, its targets and loss
 policy.py        greedy move selection (depth 0 / 1-ply lookahead) used by eval, replays, web
 agent.py         replay buffer, n-step targets, TD update, checkpoints
 train.py         training loop (writes runs/<name>/)
@@ -107,21 +107,33 @@ with a* chosen by the online network under the same rules (Double DQN). The loss
 
 ## Hint-free version
 
-`--preset hint-free` switches off every setting that tells the agent how to play: the corner potential, the UP-merge bonus, the DOWN block and the UP/RIGHT bias (also in random exploration). The code refuses to train this version with any of them on.
+`--preset hint-free` switches off every setting that tells the agent how to play: the corner potential, the UP-merge bonus, the DOWN block and the UP/RIGHT bias. It also has no rewards, not even the game's points. The code refuses to train this version with any of them on.
 
-Instead of one value, the network has an output for each tile from 2 to 32768: the chance that the game ever reaches it. One more output predicts the points still to come. A move is scored by
+The agent only predicts how far a game will get, measured by the **board total**: the sum of all tiles. Merging leaves the total unchanged and every new tile adds 2 or 4, so lasting longer always counts, by the same amount at every stage. The network has one output for each of 177 marks between 32 and 65,536: the chance that the total ever reaches it. A move is scored by
 
 ```
-score(s, a) = Σ_k P(tile 2^k is ever reached | x(s, a)) + points_share · (points of the move + points to come, in thousands)
+score(s, a) = Σ_m P(total reaches mark m | x(s, a)) · (distance from the mark before m)  =  expected final total
 ```
 
-- **Every tile counts from the first move.** The sum is the expected number of tile sizes the game will reach, and 2048 is not a stopping point.
-- **A small share of points** (20,000 points = one tile size) gives guidance while the next tile is far away. In exact calculations on a 3×3 board, tile chances alone did badly on the rarest tile, and a small share of points mostly fixed that.
-- **Nothing is discounted.** A tile that has been reached counts as certain, so the network only learns about bigger ones.
+- **No finishing line.** Reaching 2048 raises the total no more than any other stretch of play, and the marks go on far beyond it.
+- **Nothing is discounted.** A mark that has been reached counts as certain, so the network only learns about later ones.
+- **No random moves or noise once learning starts.** The random new tiles already show it different boards. Only the moves before the first update are random, because a new network has no opinion yet.
 
-The rest is the same DQN: Double DQN, 5-step returns, prioritized replay, noisy layers, target network and the same learning settings. The formulas are in `tile_chances.py`, and `tests/test_tile_chances.py` checks them against slow code written straight from the definitions.
+The rest is the same DQN: Double DQN, 5-step returns, prioritized replay, target network and the same learning settings. The formulas are in `board_total.py`, and `tests/test_board_total.py` checks them against slow code written straight from the definitions.
 
-Two more presets leave out one half of the score, for a fair comparison: `hint-free-points-only` and `hint-free-tiles-only`. All three stop after 12 million moves (the length of the v10 run) instead of a number of games, because better players play longer games. `--moves` changes that and stretches the learning-rate decay to match. Compare them with `evaluate.py` on the rates for 1024, 2048 and 4096; 256 says little, since a fixed order of moves reaches it in half of all games.
+These choices were compared on a stand-in: a small lookup-table learner on the real 4×4 game, 25 million moves each, then 1,000 test games. It is not the network, so it shows which ideas are sound, not how strong the network will get. Rows with two numbers are two separate runs.
+
+| Stand-in learner | Reaches 2048 | Reaches 4096 |
+|---|---|---|
+| **Board total, no random moves** | 96%, 98% | 78%, 78% |
+| Game points | 97%, 96% | 79%, 78% |
+| Doublings of the board total (each doubling counts the same) | 78% | 1% |
+| Number of tile sizes reached | 85% | 2% |
+| Number of tile sizes plus a small share of points | 90% | 5% |
+| Board total, 0.5% random moves | 94%, 94% | 38%, 40% |
+| Board total, 2% random moves | 84%, 84% | 27%, 24% |
+
+`hint-free-points` is the same setup scored by the game's points, for a fair comparison on the network. Both stop after 24 million moves (twice the v10 run) instead of a number of games, because better players play longer games. That is about 15 hours on an M1 Pro. If the results are still improving, `--resume --moves 36000000` carries on and spreads the learning-rate decay over the new length. Compare runs on the rates for 1024, 2048 and 4096; 256 says little, since a fixed order of moves reaches it in half of all games.
 
 ## Training speed
 
@@ -154,19 +166,20 @@ The pre-fix code is the first commit in this repository.
 
 ## History (v1–v10)
 
-Runs live in `runs/2048 DQN Agent v*/`. Scores are from the last 500 training episodes, with exploration on. Notes are given only where the run matches an entry in `web/data/training_history.json`.
+Runs live in `runs/2048 DQN Agent v*/`. Training columns cover the last 500 training episodes, with exploration on. "Fresh games" is the last saved network playing new games with no exploration (500 games; 200 for v8 and v9), measured in December 2026. Versions 7–10 play with the move rules and earlier ones without, so compare across that line with care. Notes are given only where the run matches an entry in `web/data/training_history.json`.
 
-| Run | Episodes | Avg score | Best | ≥1024 | ≥2048 | Notes |
-|---|---|---|---|---|---|---|
-| v1 | 500 | 1,135 | 3,092 | 0% | 0% | Vanilla DQN, ε-greedy |
-| v2 | 26,007 | 7,563 | 27,172 | 25% | 0% | Dueling, n-step, PER, shaping, GPU engine |
-| v3 | 11,728 | 7,355 | 25,316 | 24% | 0% | |
-| v4 | 6,965 | 2,992 | 7,172 | 0% | 0% | |
-| v5 | 8,492 | 3,160 | 7,620 | 0% | 0% | |
-| v6 | 8,762 | 4,739 | 12,176 | 3% | 0% | |
-| v7 | 7,162 | 12,229 | 54,828 | 57% | 13% | Afterstate V-network |
-| v8, v9 | — | — | — | — | — | no stats saved |
-| v10 | 12,500 | 21,090 | 72,228 | 79% | 48% | tuned; deployed |
+| Run | Episodes | Training avg | Best | ≥1024 | ≥2048 | Fresh games | Notes |
+|---|---|---|---|---|---|---|---|
+| v1 | 30,376 | — | — | — | — | 11,117 ± 223 | Vanilla DQN, ε-greedy. Its saved stats are from a later 66-second, 500-game run that overwrote them |
+| v2 | 26,007 | 7,563 | 27,172 | 25% | 0% | 9,568 ± 171 | Dueling, n-step, PER, shaping, GPU engine |
+| v3 | 11,728 | 7,355 | 25,316 | 24% | 0% | 8,942 ± 172 | v2 with a wider network (1.59M parameters), still ε-greedy |
+| v4 | 6,965 | 2,992 | 7,172 | 0% | 0% | 5,228 ± 97 | |
+| v5 | 8,492 | 3,160 | 7,620 | 0% | 0% | 3,540 ± 76 | |
+| v6 | 8,762 | 4,739 | 12,176 | 3% | 0% | 3,233 ± 94 | |
+| v7 | 7,162 | 12,229 | 54,828 | 57% | 13% | 12,092 ± 340 | Afterstate V-network, NoisyNets and QR-DQN, all new in this version |
+| v8 | 3,085 | — | — | — | — | 14,129 ± 616 | no stats saved |
+| v9 | 3,867 | — | — | — | — | 16,513 ± 633 | no stats saved |
+| v10 | 12,500 | 21,090 | 72,228 | 79% | 48% | 18,646 ± 509 | tuned; deployed |
 
 The configs of v1–v9 were not saved, so these runs cannot be reproduced exactly.
 
@@ -183,17 +196,24 @@ Everything is in `config.py`. The settings most worth experimenting with:
 | `shape_*_weight` | 1.0 / 0.5 / 0.5 | corner-strategy potential |
 | `lr_schedule`, `lr_total_steps` | cosine, 1.5M | learning-rate decay |
 | `num_episodes`, `max_moves` | 12,500, no limit | run length in games and in moves |
-| `eval_games` | 30 | evaluation games per checkpoint |
-| `value_target` | `afterstate` | `tile_chances` is the hint-free version (use a preset) |
-| `learn_tiles`, `points_share` | True, 1.0 | hint-free version only: the two halves of the score |
+| `eval_games` | 500 | evaluation games per checkpoint, played all at once (about 25 seconds for a v10-strength player) |
+| `value_target` | `afterstate` | `board_total` is the hint-free version (use a preset) |
 
-`train.py` takes `--run-dir`, `--preset`, `--resume`, `--episodes`, `--moves`, `--seed`, `--device` and `--wandb`. `--resume` keeps the run's own settings and length unless `--episodes` or `--moves` is given.
+`train.py` takes `--run-dir`, `--preset`, `--resume`, `--episodes`, `--moves`, `--seed`, `--device` and `--wandb`. `--resume` keeps the run's own settings and length unless `--episodes` or `--moves` is given, and carries on with the replay memory saved next to the latest checkpoint (`memory.npz`, 8 MB).
 
 ## Web app
 
-`python web/app.py` serves with waitress (falls back to Flask's server if waitress is missing; `--dev` forces it). Options: `--checkpoint`, `--replays`, `--depth 0|1`, `--port`. The same settings can come from `CHECKPOINT_PATH`, `REPLAY_DIR`, `AI_DEPTH` and `PORT`. It also runs under gunicorn (`cd web && gunicorn app:app --preload`), which is how the Replit deployment starts it.
+`python web/app.py` serves with waitress (falls back to Flask's server if waitress is missing; `--dev` forces it, reloads on changes and only accepts connections from this computer). Options: `--checkpoint`, `--replays`, `--depth 0|1`, `--port`. The same settings can come from `CHECKPOINT_PATH`, `REPLAY_DIR`, `AI_DEPTH` and `PORT`. It also runs under gunicorn (`cd web && gunicorn app:app --preload`), which is how the Replit deployment starts it.
 
-API: `POST /api/move {"board": 4×4}` (the move plus the predicted distribution for each option), `POST /api/game/new`, `POST /api/game/move {"session_id", "human_action": 0–3}`, `POST /api/game/ai-move {"session_id"}`, `GET /api/replays`, `GET /api/replays/<file>`, `GET /api/training-history`, `GET /healthz`. Actions are 0 = up, 1 = right, 2 = down, 3 = left.
+It has three pages:
+
+- `/` tells the story. The board at the top plays a recorded stretch of a real game, up to its first 2048 tile, then carries on live with moves from the server. The four small boards show each option and its score.
+- `/play` is a game against the AI, one move each.
+- `/how-it-works` is the long explanation.
+
+Your name, email address and links to the code and your CV go in `web/data/site.json`. They appear in the header and footer; anything left blank is hidden. The weekend chart is drawn from `timeline` in `web/data/training_history.json`.
+
+API: `POST /api/move {"board": 4×4}` (the move, the score of each option the move rules allow, and the predicted distribution for each), `POST /api/game/new`, `POST /api/game/move {"session_id", "human_action": 0–3}`, `POST /api/game/ai-move {"session_id"}`, `GET /api/replays`, `GET /api/replays/<file>`, `GET /api/training-history`, `GET /healthz`. Actions are 0 = up, 1 = right, 2 = down, 3 = left.
 
 ## Requirements
 

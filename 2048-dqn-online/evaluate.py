@@ -21,6 +21,7 @@ from multiprocessing import get_context
 
 import numpy as np
 
+from fast_game import FastGame2048, unpack
 from game import Game2048
 from policy import Policy
 
@@ -41,6 +42,33 @@ def play_game(policy: Policy, seed: int, depth: int = 0) -> dict:
         if done:
             break
     return {"seed": seed, "score": int(env.score), "max_tile": int(board.max()), "moves": moves}
+
+
+def play_games(policy: Policy, games: int, seed: int) -> list[dict]:
+    """
+    Many full games at once, without lookahead: the same moves as play_game()
+    but one network call per move for all games together.
+
+    This uses up FastGame2048's shared tile spawns; reseed() them afterwards if
+    other games are still being played.
+    """
+    game = FastGame2048(games, seed)
+    moves = np.zeros(games, dtype=np.int64)
+    playing = np.arange(games)
+    while len(playing):
+        actions = np.zeros(games, dtype=np.int64)
+        actions[playing] = policy.best_moves(unpack(game.boards[playing]))
+        _, _, over = game.step(actions)  # a finished game has no legal move and stays as it is
+        moves[playing] += 1
+        playing = np.flatnonzero(~over)
+    largest = 1 << unpack(game.boards).reshape(games, 16).max(axis=1).astype(np.int64)
+    return [{"seed": seed, "score": int(s), "max_tile": int(t), "moves": int(m)}
+            for s, t, m in zip(game.scores, largest, moves)]
+
+
+def margin(rate: float, games: int) -> float:
+    """How far off a rate measured on this many games can easily be (95% of the time less)."""
+    return 1.96 * math.sqrt(rate * (1 - rate) / games)
 
 
 def summarize(results: list[dict]) -> dict:

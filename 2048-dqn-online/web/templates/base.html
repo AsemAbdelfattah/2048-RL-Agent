@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{% endblock %}</title>
+<meta name="description" content="A neural network that taught itself 2048 on a laptop. Watch it choose its moves, play against it, or read how it learned.">
+<meta name="theme-color" content="#faf8ef">
+<meta property="og:type" content="website">
+<meta property="og:title" content="{{ self.title() }}">
+<meta property="og:description" content="A neural network that taught itself 2048 on a laptop. Watch it choose its moves, play against it, or read how it learned.">
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+<a href="#main" class="skip-link">Skip to main content</a>
+
+<div class="page {% block page_class %}{% endblock %}">
+{% block header %}
+<header class="site-header">
+  <a class="site-name" href="/">{{ site.name or "2048 agent" }}</a>
+  <a href="/#weekend">How it learned</a>
+  <a href="/how-it-works">How it works</a>
+  <a href="/play">Play</a>
+  {% if site.code_url %}<a href="{{ site.code_url }}">Code</a>{% endif %}
+  {% if site.email or site.cv_url %}<a href="#contact">Contact</a>{% endif %}
+</header>
+{% endblock %}
+
+<main id="main" tabindex="-1">
+{% block main %}{% endblock %}
+</main>
+
+{% block footer %}
+{% if site.name or site.email or site.code_url or site.cv_url %}
+<footer class="site-footer" id="contact">
+  <p>{% if site.name %}Built by {{ site.name }}{% endif %}</p>
+  {% if site.email %}<a href="mailto:{{ site.email }}">{{ site.email }}</a>{% endif %}
+  {% if site.code_url %}<a href="{{ site.code_url }}">Code</a>{% endif %}
+  {% if site.cv_url %}<a href="{{ site.cv_url }}">CV</a>{% endif %}
+</footer>
+{% else %}
+<div class="site-footer"></div>
+{% endif %}
+{% endblock %}
+</div>
+
+<div id="announcer" class="sr-only" aria-live="polite"></div>
+<div id="toasts" role="status"></div>
+
+<script src="/static/js/app.js"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

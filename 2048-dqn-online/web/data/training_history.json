@@ -3,62 +3,186 @@
     {
       "version": 1,
       "name": "Vanilla DQN",
-      "description": "Basic DQN with epsilon-greedy and experience replay. The starting point.",
-      "avg_score": 1052,
-      "best_score": 3092,
-      "max_tile": 256,
-      "params": 206000,
-      "episodes": 500,
-      "techniques": ["DQN", "Double DQN", "\u03b5-greedy", "Experience Replay", "Target Network"],
-      "key_insight": "\u03b5-greedy wastes exploration on states where the agent already knows what to do."
+      "description": "Basic DQN with epsilon-greedy and experience replay, trained overnight for 30,376 games.",
+      "avg_score": 11117,
+      "best_score": 31568,
+      "max_tile": 2048,
+      "params": 206340,
+      "episodes": 30376,
+      "techniques": [
+        "DQN",
+        "Double DQN",
+        "ε-greedy",
+        "Experience Replay",
+        "Target Network"
+      ],
+      "key_insight": "A small, plain network and one long night set a mark that took until version 7 to beat."
     },
     {
       "version": 2,
       "name": "Solid Foundations",
       "description": "Added Dueling architecture, PER, N-step returns, reward shaping, and D4 symmetry augmentation.",
-      "avg_score": 7341,
-      "best_score": 27172,
-      "max_tile": 2048,
-      "params": 802000,
+      "avg_score": 9568,
+      "best_score": 16512,
+      "max_tile": 1024,
+      "params": 732808,
       "episodes": 26007,
-      "techniques": ["Dueling DQN", "PER", "N-step (n=5)", "Reward Shaping", "D4 Symmetry", "Soft Target Updates", "GPU Vectorized Envs"],
-      "key_insight": "Temporal depth (N-step) and training stability (PER, soft updates) dramatically help."
+      "techniques": [
+        "Dueling DQN",
+        "PER",
+        "N-step (n=5)",
+        "Reward Shaping",
+        "D4 Symmetry",
+        "Soft Target Updates",
+        "GPU Vectorized Envs"
+      ],
+      "key_insight": "Six additions at once, and a lower score than version 1. Nothing here shows which of them helped or hurt."
     },
     {
       "version": 3,
-      "name": "NoisyNets + QR-DQN",
-      "description": "Replaced \u03b5-greedy with NoisyNets for learned exploration. Added QR-DQN for distributional value estimation.",
-      "avg_score": 7262,
-      "best_score": 25316,
+      "name": "Bigger Network",
+      "description": "The same Dueling DQN with wider layers: 1.59 million parameters, more than twice as many.",
+      "avg_score": 8942,
+      "best_score": 25192,
       "max_tile": 2048,
-      "params": 802000,
+      "params": 1585800,
       "episodes": 23166,
-      "techniques": ["NoisyNets", "QR-DQN (51 quantiles)", "Factorized Gaussian Noise"],
-      "key_insight": "The agent stopped randomly pressing buttons on boards where it already knew the answer."
+      "techniques": [
+        "Dueling DQN, wider layers",
+        "ε-greedy"
+      ],
+      "key_insight": "Size was not the bottleneck: twice the parameters, and no better than version 2."
     },
     {
-      "version": 4,
-      "name": "Afterstate Learning",
-      "description": "The breakthrough \u2014 learn V(afterstate) instead of Q(s,a). Multiple (state, action) pairs map to the same afterstate.",
-      "avg_score": 13722,
-      "best_score": 54828,
-      "max_tile": 4096,
-      "params": 463000,
+      "version": 7,
+      "name": "Afterstates, NoisyNets + QR-DQN",
+      "description": "The breakthrough. The network scores the board after a move instead of the move itself, predicts 51 quantiles instead of one number, and learns how much to explore.",
+      "avg_score": 12092,
+      "best_score": 36676,
+      "max_tile": 2048,
+      "params": 463590,
       "episodes": 7162,
-      "techniques": ["Afterstate V-Learning", "Single V-stream (no Dueling)", "GPU Afterstate Computation"],
-      "key_insight": "By evaluating the board AFTER the move but BEFORE the random tile, the network learns a clean deterministic function."
+      "techniques": [
+        "Afterstate V-Learning",
+        "NoisyNets",
+        "QR-DQN (51 quantiles)",
+        "Single V-stream (no Dueling)"
+      ],
+      "key_insight": "It passed version 1 after a third as many moves, by scoring the board after the move but before the random tile."
     },
     {
       "version": 10,
       "name": "Fully Tuned",
       "description": "Final version with optimized hyperparameters, cosine LR schedule, and refined reward shaping.",
-      "avg_score": 21293,
-      "best_score": 72228,
+      "avg_score": 18646,
+      "best_score": 60624,
       "max_tile": 4096,
-      "params": 463000,
+      "params": 463590,
       "episodes": 12500,
-      "techniques": ["All previous", "Cosine LR Schedule", "Refined Reward Shaping", "Move Bias Tuning"],
-      "key_insight": "47% of games reach 2048+. The agent consistently builds snake patterns toward the corner."
+      "techniques": [
+        "All previous",
+        "Cosine LR Schedule",
+        "Refined Reward Shaping",
+        "Move Bias Tuning"
+      ],
+      "key_insight": "48% of its last 500 training games reached 2048 or higher."
     }
-  ]
+  ],
+  "timeline": {
+    "hours": 82.25,
+    "nights": [
+      {
+        "name": "Thursday night",
+        "start": 0,
+        "hours": 9
+      },
+      {
+        "name": "Friday night",
+        "start": 24,
+        "hours": 9
+      },
+      {
+        "name": "Saturday night",
+        "start": 48,
+        "hours": 8
+      },
+      {
+        "name": "Sunday night",
+        "start": 71,
+        "hours": 9
+      }
+    ],
+    "runs": [
+      {
+        "version": 1,
+        "start": 2.22,
+        "hours": 12.12,
+        "avg_score": 11117,
+        "judges": "moves"
+      },
+      {
+        "version": 2,
+        "start": 25.7,
+        "hours": 9.37,
+        "avg_score": 9568,
+        "judges": "moves"
+      },
+      {
+        "version": 3,
+        "start": 35.55,
+        "hours": 2.62,
+        "avg_score": 8942,
+        "judges": "moves"
+      },
+      {
+        "version": 4,
+        "start": 38.35,
+        "hours": 0.88,
+        "avg_score": 5228,
+        "judges": "moves"
+      },
+      {
+        "version": 5,
+        "start": 40.08,
+        "hours": 1.18,
+        "avg_score": 3540,
+        "judges": "moves"
+      },
+      {
+        "version": 6,
+        "start": 42.58,
+        "hours": 1.83,
+        "avg_score": 3233,
+        "judges": "moves"
+      },
+      {
+        "version": 7,
+        "start": 51.32,
+        "hours": 8.77,
+        "avg_score": 12092,
+        "judges": "boards"
+      },
+      {
+        "version": 8,
+        "start": 61.85,
+        "hours": 3.1,
+        "avg_score": 14129,
+        "judges": "boards"
+      },
+      {
+        "version": 9,
+        "start": 67.25,
+        "hours": 2.78,
+        "avg_score": 16513,
+        "judges": "boards"
+      },
+      {
+        "version": 10,
+        "start": 71.4,
+        "hours": 10.5,
+        "avg_score": 18646,
+        "judges": "boards"
+      }
+    ]
+  }
 }

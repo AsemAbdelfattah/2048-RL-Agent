@@ -1,559 +1,153 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>RL in 2048: A Weekend Curiosity Project</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/css/style.css">
-</head>
-<body>
+{% extends "base.html" %}
+{% block title %}My laptop learned 2048 over a long weekend{% endblock %}
 
-<!-- ═══ SKIP NAVIGATION ═══ -->
-<a href="#main-content" class="skip-link">Skip to main content</a>
-
-<!-- ═══ SCREEN READER LIVE REGION ═══ -->
-<div id="sr-announcements" class="sr-only" aria-live="polite" aria-atomic="true"></div>
-
-<!-- ═══ TOAST NOTIFICATIONS ═══ -->
-<div id="toast-container" class="toast-container" role="status" aria-live="polite" aria-atomic="false"></div>
-
-<!-- ═══ HEADER ═══ -->
-<header class="site-header">
-  <h1>RL in 2048: A Weekend Curiosity Project</h1>
-</header>
-
-<!-- ═══ NAV TABS ═══ -->
-<nav class="nav-tabs" aria-label="Main navigation">
-  <div role="tablist" aria-label="Application modes">
-    <button class="nav-tab active" data-mode="learn" role="tab" aria-selected="true" aria-controls="learn-mode" id="tab-learn" onclick="switchMode('learn')">How it learned</button>
-    <button class="nav-tab" data-mode="demo" role="tab" aria-selected="false" aria-controls="demo-mode" id="tab-demo" onclick="switchMode('demo')">Watch it play</button>
-    <button class="nav-tab" data-mode="versus" role="tab" aria-selected="false" aria-controls="versus-mode" id="tab-versus" onclick="switchMode('versus')">Play against it</button>
-  </div>
-</nav>
-
-<main id="main-content">
-
-<!-- ════════════════════════════════════════════════════════════ -->
-<!-- WATCH AI MODE                                               -->
-<!-- ════════════════════════════════════════════════════════════ -->
-<section id="demo-mode" class="mode-section" role="tabpanel" aria-labelledby="tab-demo" tabindex="0">
-
-  <!-- <div class="sub-tabs">
-    <button class="sub-tab active" onclick="setDemoSubMode('live', this)">Live AI</button>
-    <button class="sub-tab" onclick="setDemoSubMode('replay', this)">Saved Replays</button>
-  </div> -->
-
-  <!-- Live AI sub-mode -->
-  <div id="demo-live" class="demo-sub">
-    <div class="game-container">
-      <div class="board-container">
-        <div class="board-outer" id="demo-board" role="img" aria-label="AI game board"></div>
-      </div>
-      <div class="side-panel" aria-label="Game statistics">
-        <div class="stat-box">
-          <div class="label" id="demo-score-label">Score</div>
-          <div class="value" id="demo-score" aria-labelledby="demo-score-label">0</div>
-        </div>
-        <div class="stat-row">
-          <div class="stat-box">
-            <div class="label">Max</div>
-            <div class="value" id="demo-max-tile">0</div>
-          </div>
-          <div class="stat-box">
-            <div class="label">Moves</div>
-            <div class="value" id="demo-moves">0</div>
-          </div>
-        </div>
-        <div class="stat-box">
-          <div class="label">Action</div>
-          <div class="value action-val" id="demo-action">-</div>
-        </div>
-        <div class="btn-row">
-          <button class="btn secondary" onclick="newDemoGame()">&#8635; New Game</button>
-          <button class="btn btn-play" onclick="toggleDemoPlay()" id="btn-demo-play">Play</button>
-        </div>
-        <div class="slider-group">
-          <label>
-            <span>Speed</span>
-            <span id="demo-speed-label">300ms</span>
-          </label>
-          <input type="range" id="demo-speed-slider" min="10" max="1500" value="300" step="10"
-                 aria-label="AI play speed in milliseconds"
-                 oninput="demoSpeed = +this.value; document.getElementById('demo-speed-label').textContent = this.value + 'ms'">
-        </div>
-      </div>
-    </div>
-
-    <!-- Quantile Distribution Visualization -->
-    <div class="quantile-panel" id="quantile-panel">
-      <h3 class="quantile-title">AI Decision — Quantile Distributions</h3>
-      <p class="quantile-desc">Each action's 51 quantiles show the distribution of expected future value. The AI looks one move ahead before choosing, so its pick (&#10003;) is not always the action with the highest mean (after bias).</p>
-      <div class="quantile-charts" id="quantile-charts" aria-label="Quantile distribution charts for each action"></div>
-    </div>
-  </div>
-
-  <!-- Replay sub-mode (commented out - not needed for now)
-  <div id="demo-replay" class="demo-sub" style="display:none;">
-    <div class="episode-selector">
-      <select id="episode-select" onchange="loadReplay()">
-        <option value="">Loading replays...</option>
-      </select>
-    </div>
-
-    <div class="game-container">
-      <div class="board-container">
-        <div class="board-outer" id="replay-board"></div>
-      </div>
-      <div class="side-panel">
-        <div class="stat-box">
-          <div class="label">Score</div>
-          <div class="value" id="replay-score">0</div>
-        </div>
-        <div class="stat-row">
-          <div class="stat-box">
-            <div class="label">Max</div>
-            <div class="value" id="replay-max-tile">0</div>
-          </div>
-          <div class="stat-box">
-            <div class="label">Moves</div>
-            <div class="value" id="replay-moves">0</div>
-          </div>
-        </div>
-        <div class="stat-box">
-          <div class="label">Action</div>
-          <div class="value action-val" id="replay-action">-</div>
-        </div>
-        <div class="stat-box">
-          <div class="label">Final Score</div>
-          <div class="value" id="replay-final-score">-</div>
-        </div>
-      </div>
-    </div>
-
-    <div class="controls">
-      <div class="btn-row">
-        <button class="btn secondary" onclick="replayStep(-1)" id="btn-prev">&#9664; Prev</button>
-        <button class="btn" onclick="toggleReplayPlay()" id="btn-replay-play">&#9654; Play</button>
-        <button class="btn secondary" onclick="replayStep(1)" id="btn-next">Next &#9654;</button>
-      </div>
-      <div class="slider-group">
-        <label>
-          <span>Move Timeline</span>
-          <span id="timeline-label">0 / 0</span>
-        </label>
-        <input type="range" id="timeline" min="0" max="0" value="0" oninput="seekReplay(this.value)">
-      </div>
-      <div class="slider-group">
-        <label>
-          <span>Speed</span>
-          <span id="replay-speed-label">300ms</span>
-        </label>
-        <input type="range" id="replay-speed-slider" min="50" max="1500" value="300" step="50"
-               oninput="replaySpeed = +this.value; document.getElementById('replay-speed-label').textContent = this.value + 'ms'">
-      </div>
-      <div class="keyboard-hints">
-        <kbd>Space</kbd> play/pause &nbsp;
-        <kbd>&larr;</kbd><kbd>&rarr;</kbd> step &nbsp;
-        <kbd>&uarr;</kbd><kbd>&darr;</kbd> speed
-      </div>
-    </div>
-  </div>
-  -->
-</section>
-
-<!-- ════════════════════════════════════════════════════════════ -->
-<!-- CHALLENGE AI MODE                                           -->
-<!-- ════════════════════════════════════════════════════════════ -->
-<section id="versus-mode" class="mode-section" role="tabpanel" aria-labelledby="tab-versus" tabindex="0">
-
-  <div class="versus-container">
-    <div class="versus-player human">
-      <div class="player-label">YOU</div>
-      <div class="board-container">
-        <div class="board-outer" id="versus-human-board" role="img" aria-label="Your game board"></div>
-        <div class="game-over-overlay" id="versus-human-gameover" role="alert" aria-live="assertive">Game Over</div>
-      </div>
-      <div class="versus-stats">
-        <div class="stat-box"><div class="label">Score</div><div class="value" id="vs-human-score">0</div></div>
-        <div class="stat-box"><div class="label">Max</div><div class="value" id="vs-human-max">0</div></div>
-        <div class="stat-box"><div class="label">Moves</div><div class="value" id="vs-human-moves">0</div></div>
-      </div>
-    </div>
-    <div class="versus-divider">
-      <div class="vs-badge">VS</div>
-    </div>
-    <div class="versus-player ai">
-      <div class="player-label">DQN AGENT</div>
-      <div class="board-container">
-        <div class="board-outer" id="versus-ai-board" role="img" aria-label="AI game board"></div>
-        <div class="game-over-overlay" id="versus-ai-gameover" role="alert" aria-live="assertive">Game Over</div>
-      </div>
-      <div class="versus-stats">
-        <div class="stat-box"><div class="label">Score</div><div class="value" id="vs-ai-score">0</div></div>
-        <div class="stat-box"><div class="label">Max</div><div class="value" id="vs-ai-max">0</div></div>
-        <div class="stat-box"><div class="label">Moves</div><div class="value" id="vs-ai-moves">0</div></div>
-      </div>
-    </div>
-  </div>
-
-  <div class="controls">
+{% block main %}
+<div class="hero">
+  <div class="hero-words">
+    <h1>My laptop learned 2048 over a long weekend</h1>
+    <p>It makes the 2048 tile in 70% of its games. Watch it play one: the big board is the game now, and the small ones show every move it could make and how each one scored.</p>
     <div class="btn-row">
-      <button class="btn accent" onclick="newVersusGame()" id="btn-vs-new">New Game</button>
+      <a class="btn" href="/play">Play against it</a>
+      <button class="btn quiet" id="btn-play">Play</button>
+      <button class="btn quiet" id="btn-next">Next move</button>
     </div>
-    <div class="touch-controls" id="touch-controls" role="group" aria-label="Directional controls">
-      <button class="touch-btn" onclick="versusHumanMove(3)" aria-label="Move left">&larr;</button>
-      <div style="display:flex;flex-direction:column;gap:8px;">
-        <button class="touch-btn" onclick="versusHumanMove(0)" aria-label="Move up">&uarr;</button>
-        <button class="touch-btn" onclick="versusHumanMove(2)" aria-label="Move down">&darr;</button>
+    <div>
+      <p class="watch-status" id="watch-status"></p>
+      <div class="watch-extra">
+        <button class="text-btn" id="btn-speed" aria-pressed="false">Play faster</button>
+        <button class="text-btn" id="btn-new">New game</button>
       </div>
-      <button class="touch-btn" onclick="versusHumanMove(1)" aria-label="Move right">&rarr;</button>
-    </div>
-    <div class="keyboard-hints">
-      <kbd>&uarr;</kbd><kbd>&darr;</kbd><kbd>&larr;</kbd><kbd>&rarr;</kbd> move tiles &nbsp;
-      <kbd>N</kbd> new game
     </div>
   </div>
 
-  <!-- Result overlay -->
-  <div class="versus-result" id="versus-result" role="dialog" aria-modal="true" aria-labelledby="vs-result-title">
-    <div class="versus-result-card">
-      <h2 id="vs-result-title">Game Over!</h2>
-      <div class="scores">
-        You: <span id="vs-result-human">0</span> &nbsp;&bull;&nbsp;
-        AI: <span id="vs-result-ai">0</span>
-      </div>
-      <button class="btn accent" onclick="closeVersusResult(); newVersusGame();">Play Again</button>
+  <div class="decision">
+    <div class="now"><div class="board" id="now-board" role="img" aria-label="The game now"></div></div>
+    {% for name in ["Up", "Right", "Down", "Left"] %}
+    <figure class="option" id="option-{{ loop.index0 }}" data-action="{{ loop.index0 }}">
+      <div class="board" id="option-board-{{ loop.index0 }}" role="img" aria-label="{{ name }}"></div>
+      <figcaption><strong>{{ name }}</strong><span class="option-verdict"></span></figcaption>
+    </figure>
+    {% endfor %}
+  </div>
+</div>
+
+<section class="section">
+  <h2>The network alone reaches 2048 in 2% of games. Two rules and one look ahead make it 70%.</h2>
+  <div class="scroll-x" tabindex="0" role="group" aria-label="Results table">
+    <table class="results">
+      <thead>
+        <tr><th scope="col">What picks the move</th><th scope="col">Average score</th><th scope="col">Reaches 2048</th><th scope="col">Games tested</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row">The network alone <span>It scores each board it could move to and takes the best.</span></th>
+          <td><span class="number">8,491</span><span class="bar" style="width: 27.5%"></span></td>
+          <td class="number">2%</td>
+          <td>500</td>
+        </tr>
+        <tr>
+          <th scope="row">With two hand-written rules <span>Never press Down unless forced. Lean towards Up and Right.</span></th>
+          <td><span class="number">18,646</span><span class="bar" style="width: 60.4%"></span></td>
+          <td class="number">37%</td>
+          <td>500</td>
+        </tr>
+        <tr>
+          <th scope="row">With one look ahead <span>For each move, average over every tile that could appear next.</span></th>
+          <td><span class="number">30,847</span><span class="bar" style="width: 100%"></span></td>
+          <td class="number">70%</td>
+          <td>120</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="section" id="weekend">
+  <h2>Five versions in a row scored worse than the first. Then it learned to judge the board.</h2>
+  <p>Ten versions, one M1 Pro, Thursday night to Monday morning in March 2026. Height is the average score over fresh games, width is how long the version trained. Brown versions scored each move. Orange ones score the board a move leads to.</p>
+  <div class="scroll-x" tabindex="0" role="group" aria-label="Training runs over the weekend">
+    <ol class="timeline">
+      {% for night in timeline.nights %}
+      <li class="night" aria-hidden="true" style="left: {{ (night.start / timeline.hours * 100) | round(2) }}%; width: {{ (night.hours / timeline.hours * 100) | round(2) }}%"><span>{{ night.name }}</span></li>
+      {% endfor %}
+      {% set top = timeline.runs | map(attribute="avg_score") | max %}
+      {% for run in timeline.runs %}
+      <li class="run {{ run.judges }}{% if run.version in (4, 5, 6) %} brief{% endif %}" style="left: {{ (run.start / timeline.hours * 100) | round(2) }}%; width: {{ (run.hours / timeline.hours * 100) | round(2) }}%; height: {{ (run.avg_score / top * 76) | round(1) }}%">
+        <span class="run-name">{% if loop.first %}Version {% else %}<span class="sr-only">Version </span>{% endif %}{{ run.version }}</span>
+        <span class="run-score">{{ "{:,}".format(run.avg_score) }}</span>
+      </li>
+      {% endfor %}
+    </ol>
+  </div>
+  <div class="ideas">
+    <div>
+      <h3>Versions 2 to 6: more was not better</h3>
+      <p>Six new techniques at once, then twice the network, and the score kept falling. Versions 4 to 6 also trained for only one to two hours each, so part of the drop is short runs.</p>
+    </div>
+    <div>
+      <h3>Version 7: judge the board, not the move</h3>
+      <p>It passed version 1 after a third as many moves. It also began predicting a range of outcomes and learning when to explore, so the runs can&rsquo;t say which change mattered most.</p>
+    </div>
+    <div>
+      <h3>Version 10: the one playing above</h3>
+      <p>12,500 games and 11.9 million moves in 10.5 hours. Versions 7 to 10 also play with the two hand-written rules, so part of their lead comes from those.</p>
     </div>
   </div>
 </section>
 
-<!-- ════════════════════════════════════════════════════════════ -->
-<!-- HOW IT WORKS MODE                                           -->
-<!-- ════════════════════════════════════════════════════════════ -->
-<section id="learn-mode" class="mode-section active" role="tabpanel" aria-labelledby="tab-learn" tabindex="0">
-  <div class="learn-layout">
-    <nav class="learn-nav" aria-label="Section navigation">
-      <a href="#learn-rl" class="active" onclick="scrollLearn(event,'learn-rl')">What is RL?</a>
-      <a href="#learn-dqn" onclick="scrollLearn(event,'learn-dqn')">Deep Q-Networks</a>
-      <a href="#learn-encoding" onclick="scrollLearn(event,'learn-encoding')">Board encoding</a>
-      <a href="#learn-network" onclick="scrollLearn(event,'learn-network')">Neural network</a>
-      <a href="#learn-innovations" onclick="scrollLearn(event,'learn-innovations')">Key innovations</a>
-      <a href="#learn-journey" onclick="scrollLearn(event,'learn-journey')">Training journey</a>
-      <a href="#learn-limitations" onclick="scrollLearn(event,'learn-limitations')">Limitations</a>
-      <a href="#learn-future" onclick="scrollLearn(event,'learn-future')">Future work</a>
-    </nav>
-
-    <div class="learn-content">
-
-      <!-- Section 1: What is RL? -->
-      <div id="learn-rl" class="learn-section">
-        <h2>What is Reinforcement Learning?</h2>
-        <p>Reinforcement learning is how this AI learned to play 2048. No moves were hardcoded, but we shaped its learning with carefully designed rewards. It works like learning to ride a bike: try something, see what happens, adjust &mdash; with a coach giving guidance on what "good" looks like.</p>
-        <p>It did get some human help. It starts out preferring the classic &ldquo;biggest tile in the top-right corner&rdquo; layout, and two hand-written rules steer every move (see <em>Reward Shaping &amp; Strategy</em> below).</p>
-        <p>The agent interacts with the game in a loop: it observes the board (state), chooses a direction to swipe (action), receives points for merging tiles (reward), and sees the new board. Over thousands of games, it learns which moves lead to higher scores.</p>
-        <p>What makes RL different from supervised learning is that there's no dataset of correct moves. Nobody told the agent "when you see this board, swipe left." Instead, it discovers strategies entirely through trial and error &mdash; playing over 200,000 games against itself, gradually building an intuition for which board positions are promising and which are dead ends.</p>
-
-        <div class="rl-loop">
-          <div class="rl-node agent">Agent<br><small>DQN Network</small></div>
-          <div class="rl-arrow" aria-hidden="true">&xrarr;</div>
-          <div class="rl-node" style="border-color:#a78bfa;color:#a78bfa;">Action<br><small>&uarr; &darr; &larr; &rarr;</small></div>
-          <div class="rl-arrow" aria-hidden="true">&xrarr;</div>
-          <div class="rl-node env">Environment<br><small>2048 Game</small></div>
-          <div class="rl-arrow" aria-hidden="true">&xrarr;</div>
-          <div class="rl-node" style="border-color:var(--success);color:var(--success);">Reward + State<br><small>Score & Board</small></div>
-          <div class="rl-arrow" aria-hidden="true">&xrarr;</div>
-          <div class="rl-node agent" style="opacity:0.5;">Agent<br><small>(repeat)</small></div>
-        </div>
-
-        <p>The key challenge: the agent must learn that setting up a merge (no immediate reward) is just as valuable as the merge itself. This requires planning many moves ahead &mdash; something a Deep Q-Network (DQN) excels at.</p>
-      </div>
-
-      <!-- Section 2: What is DQN? -->
-      <div id="learn-dqn" class="learn-section">
-        <h2>What is a Deep Q-Network?</h2>
-        <p>A Deep Q-Network (DQN) combines two ideas: Q-learning, a classic RL algorithm, and deep neural networks. It was introduced by DeepMind in 2015 when they trained an agent to play Atari games at superhuman level &mdash; the same core technique powers this 2048 agent.</p>
-
-        <h3 style="margin-top:24px;">Q-Values: Rating Every Move</h3>
-        <p>The "Q" stands for quality. For every board state, the agent assigns a Q-value to each possible action (up, down, left, right). The Q-value estimates the total future reward the agent expects to earn if it takes that action and plays optimally from then on.</p>
-        <div class="diagram-card">
-          <pre>Q(state, action) = "How good is it to take this action from this state?"
-
-Example:
-  Q(board, UP)    = 4200   &larr; best move
-  Q(board, LEFT)  = 3800
-  Q(board, RIGHT) = 3100
-  Q(board, DOWN)  = 1500   &larr; worst move</pre>
-        </div>
-        <p>At each step, the agent simply picks the action with the highest Q-value. The entire challenge is learning accurate Q-values.</p>
-
-        <h3 style="margin-top:24px;">The Bellman Equation: Learning from the Future</h3>
-        <p>Q-values are learned using a recursive relationship called the Bellman equation. The idea: the value of an action now equals the immediate reward plus the best value you can get from the next state.</p>
-        <div class="diagram-card">
-          <pre>Q(s, a) = reward + &gamma; &middot; max Q(s&rsquo;, a&rsquo;)
-                   &uarr;       &uarr;
-               discount   best Q-value
-                factor    in next state</pre>
-        </div>
-        <p>The discount factor &gamma; (gamma, typically 0.99) controls how much the agent values future rewards versus immediate ones. A high &gamma; means the agent plans far ahead.</p>
-
-        <h3 style="margin-top:24px;">Why "Deep"? The Neural Network</h3>
-        <p>In simple games, you could store Q-values in a table &mdash; one entry per state-action pair. But 2048 has an astronomically large state space (roughly 16<sup>16</sup> possible boards). A table is impossible.</p>
-        <p>Instead, DQN uses a neural network as a function approximator. Feed in a board state, and the network outputs Q-values for all four actions simultaneously. The network learns to generalize &mdash; similar boards get similar Q-values, even if the exact board was never seen before.</p>
-
-        <h3 style="margin-top:24px;">Two Key Tricks That Make DQN Work</h3>
-        <div class="accordion">
-          <div class="accordion-item">
-            <button class="accordion-header" onclick="toggleAccordion(this)" aria-expanded="false" aria-controls="acc-experience-replay">Experience Replay</button>
-            <div class="accordion-body" id="acc-experience-replay" role="region" aria-labelledby="acc-experience-replay-btn">
-              <p>Instead of learning from experiences once and discarding them, DQN stores transitions (state, action, reward, next_state) in a replay buffer. During training, it samples random mini-batches from this buffer.</p>
-              <p>This breaks the correlation between consecutive experiences (which would destabilize learning) and lets the agent learn from rare, important events multiple times.</p>
-            </div>
-          </div>
-
-          <div class="accordion-item">
-            <button class="accordion-header" onclick="toggleAccordion(this)" aria-expanded="false" aria-controls="acc-target-network">Target Network</button>
-            <div class="accordion-body" id="acc-target-network" role="region" aria-labelledby="acc-target-network-btn">
-              <p>DQN maintains two copies of the neural network: the online network (actively learning) and the target network (a frozen copy updated periodically).</p>
-              <p>The target network provides stable Q-value targets for the Bellman equation. Without it, the network would be chasing a moving target &mdash; like trying to hit a bullseye that shifts every time you throw. The target network is synced every few thousand steps.</p>
-            </div>
-          </div>
-        </div>
-
-        <h3 style="margin-top:24px;">From Atari to 2048</h3>
-        <p>The original DQN took raw pixels as input. For 2048, we adapt the approach: instead of pixels, the network receives a one-hot encoded board (explained in the next section). And instead of vanilla DQN, this agent uses several enhancements &mdash; distributional RL, noisy exploration, prioritized replay, and afterstate learning &mdash; detailed in the Key Innovations section.</p>
-      </div>
-
-      <!-- Section 3: Board Encoding -->
-      <div id="learn-encoding" class="learn-section">
-        <h2>How the AI Sees the Board</h2>
-        <p>Raw tile values (2, 4, 8 &hellip; 32768) span four orders of magnitude &mdash; neural networks struggle with this. Instead, the board is converted to a one-hot channel representation: 16 separate binary grids, one per possible tile value.</p>
-        <p>Click a channel below to see which cells it activates on the sample board.</p>
-
-        <div class="encoding-demo">
-          <div class="demo-board" id="encoding-board" role="img" aria-label="Sample 2048 board showing one-hot encoding"></div>
-          <div class="channel-grid" id="channel-grid" role="group" aria-label="One-hot encoding channels — click to highlight cells"></div>
-        </div>
-
-        <p style="margin-top:16px;">This produces a (16, 4, 4) tensor &mdash; like a 16-layer image. The CNN learns spatial patterns per tile value: where are the 512s relative to the 1024s?</p>
-      </div>
-
-      <!-- Section 3: Neural Network -->
-      <div id="learn-network" class="learn-section">
-        <h2>The Neural Network</h2>
-        <p>The agent's brain is a compact convolutional neural network with 463,590 parameters. Three convolutional layers with 2&times;2 kernels scan every pair of adjacent tiles &mdash; exactly where merges happen.</p>
-
-        <div class="arch-flow">
-          <div class="arch-block input">Input<br><span class="arch-dim">(16, 4, 4)</span></div>
-          <span class="arch-arrow" aria-hidden="true">&rarr;</span>
-          <div class="arch-block conv">Conv2d<br><span class="arch-dim">128&times;(3,3)</span></div>
-          <span class="arch-arrow" aria-hidden="true">&rarr;</span>
-          <div class="arch-block conv">Conv2d<br><span class="arch-dim">128&times;(2,2)</span></div>
-          <span class="arch-arrow" aria-hidden="true">&rarr;</span>
-          <div class="arch-block conv">Conv2d<br><span class="arch-dim">128&times;(3,3)</span></div>
-          <span class="arch-arrow" aria-hidden="true">&rarr;</span>
-          <div class="arch-block" style="border-color:var(--text-dim);color:var(--text-dim);">Flatten<br><span class="arch-dim">1,152</span></div>
-          <span class="arch-arrow" aria-hidden="true">&rarr;</span>
-          <div class="arch-block fc">NoisyLinear<br><span class="arch-dim">128 &rarr; 64</span></div>
-          <span class="arch-arrow" aria-hidden="true">&rarr;</span>
-          <div class="arch-block output">Output<br><span class="arch-dim">51 quantiles</span></div>
-        </div>
-
-        <p>The output is 51 numbers, not one &mdash; representing the full distribution of possible future scores (more on this below). The move whose resulting board has the highest average value wins.</p>
-        <p>On this site the AI also looks one move ahead: for each move it considers every tile that could appear next and assumes its own best reply. With the same network, that lifts its average score from about 18,600 to 30,800 and its chance of reaching 2048 from 37% to 70%.</p>
-      </div>
-
-      <!-- Section 4: Key Innovations -->
-      <div id="learn-innovations" class="learn-section">
-        <h2>Key Innovations</h2>
-        <p>This agent combines seven enhancements beyond vanilla DQN. Each addresses a specific weakness:</p>
-
-        <div class="accordion">
-          <div class="accordion-item">
-            <button class="accordion-header" onclick="toggleAccordion(this)" aria-expanded="false" aria-controls="acc-afterstate">Afterstate Value Learning</button>
-            <div class="accordion-body" id="acc-afterstate" role="region">
-              <p>The biggest breakthrough. In 2048, your move is deterministic &mdash; randomness comes only from tile spawns. The afterstate is the board after your move but before the random tile appears.</p>
-              <p>Instead of learning Q(state, action), the network learns V(afterstate). Multiple (state, action) pairs can produce the same afterstate, so the network generalizes better with 42% fewer parameters.</p>
-              <div class="diagram-card">
-                <pre>Traditional:  Board + Action  &rarr;  Q-network  &rarr;  Q(s, a)
-
-Afterstate:   Board + Action  &rarr;  Slide/Merge  &rarr;  Afterstate  &rarr;  V-network  &rarr;  V(afterstate)
-                                  (deterministic)    (before spawn)</pre>
-              </div>
-            </div>
-          </div>
-
-          <div class="accordion-item">
-            <button class="accordion-header" onclick="toggleAccordion(this)" aria-expanded="false" aria-controls="acc-qrdqn">QR-DQN: Distributional RL</button>
-            <div class="accordion-body" id="acc-qrdqn" role="region">
-              <p>Instead of predicting one expected value, the network outputs 51 quantiles of the return distribution. This captures multi-modal outcomes: a board might have a 60% chance of reaching 1024 and a 40% chance of collapsing.</p>
-              <p>The quantile Huber loss uses asymmetric weighting &mdash; the 10th percentile quantile penalizes overestimates more, while the 90th percentile penalizes underestimates more. This provides richer gradient signals than a single mean.</p>
-            </div>
-          </div>
-
-          <div class="accordion-item">
-            <button class="accordion-header" onclick="toggleAccordion(this)" aria-expanded="false" aria-controls="acc-noisynets">NoisyNets: Learned Exploration</button>
-            <div class="accordion-body" id="acc-noisynets" role="region">
-              <p>Traditional DQN uses &epsilon;-greedy: with probability &epsilon;, take a random action. This wastes exploration on boards where the agent already knows what to do.</p>
-              <p>NoisyNets replace this entirely. Each weight becomes w = &mu; + &sigma; &middot; &epsilon; where &sigma; is learned. In unfamiliar states, &sigma; stays large (more exploration). In well-understood states, gradients shrink &sigma; (more exploitation).</p>
-            </div>
-          </div>
-
-          <div class="accordion-item">
-            <button class="accordion-header" onclick="toggleAccordion(this)" aria-expanded="false" aria-controls="acc-per">Prioritized Experience Replay</button>
-            <div class="accordion-body" id="acc-per" role="region">
-              <p>The agent stores past experiences in a replay buffer (250,000 transitions). But not all experiences are equally useful. PER samples transitions proportional to their TD error &mdash; how surprised the agent was by the outcome.</p>
-              <p>Surprising transitions (where the prediction was far off) get replayed more often, accelerating learning on the hard cases. A SumTree data structure enables O(log n) proportional sampling.</p>
-            </div>
-          </div>
-
-          <div class="accordion-item">
-            <button class="accordion-header" onclick="toggleAccordion(this)" aria-expanded="false" aria-controls="acc-reward">Reward Shaping &amp; Strategy</button>
-            <div class="accordion-body" id="acc-reward" role="region">
-              <p>The agent receives bonus rewards for following the "snake" strategy that expert human players use: keep the largest tile in the top-right corner, with the top row sorted in ascending order.</p>
-              <p>This is implemented as a potential-based shaping function &Phi;(s) that doesn't change the optimal policy but dramatically accelerates discovery of good strategies.</p>
-              <p>Two hand-written rules are also applied to every move: DOWN is only used when nothing else is legal, and UP and RIGHT get a small bonus. They matter a lot &mdash; the same network without them averages about 8,500 points instead of 18,600.</p>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Section 5: Training Journey -->
-      <div id="learn-journey" class="learn-section">
-        <h2>The Training Journey</h2>
-        <p>This agent was built iteratively through 10 versions, each addressing weaknesses discovered during training. Bars show the average score during training, with exploration noise on. Click a bar to see what changed.</p>
-        <p><strong>Measured without exploration</strong> (500 seeded games), the final network averages <strong>18,646</strong> points and reaches 2048 in <strong>37%</strong> of games; with the one-move lookahead used on this site (120 games), <strong>30,847</strong> points and <strong>70%</strong>.</p>
-
-        <div class="version-chart">
-          <canvas id="version-canvas" height="280" role="img" aria-label="Bar chart showing average scores across training versions. Click a bar to see version details."></canvas>
-        </div>
-
-        <div class="version-detail" id="version-detail">
-          <h4 id="vd-title">Version 1: Vanilla DQN</h4>
-          <p id="vd-description">Basic DQN implementation.</p>
-          <p id="vd-stats" style="margin-top:8px;"></p>
-          <p id="vd-insight" style="margin-top:8px;font-style:italic;color:#a78bfa;"></p>
-          <div class="tech-tags" id="vd-tags"></div>
-        </div>
-
-        <!-- The Story -->
-        <h3 style="margin-top:32px;">The Evolution: From Random Moves to Strategy</h3>
-        <p><strong>Version 1</strong> was humbling. A vanilla DQN with &epsilon;-greedy exploration averaged just 1,052 points and never got past the 256 tile. The agent was essentially mashing buttons &mdash; wasting exploration on boards it already understood while failing to explore the states that actually mattered.</p>
-        <p><strong>Version 2</strong> was a leap. Adding Prioritized Experience Replay, N-step returns (n=5), reward shaping, and D4 symmetry augmentation (rotating/flipping the board 8 ways for free training data) pushed scores to 7,341 and the agent first reached the 2048 tile. The single biggest contributor was N-step returns: instead of learning from one-step rewards, the agent could see 5 moves into the future, dramatically accelerating credit assignment.</p>
-        <p><strong>Version 3</strong> replaced &epsilon;-greedy with NoisyNets and added QR-DQN distributional learning. Scores stayed roughly flat (7,262) &mdash; a lesson in patience. These techniques laid the groundwork for later gains, but on their own they traded one form of exploration for another without yet having the right architecture to exploit it.</p>
-        <p><strong>Version 4</strong> was the breakthrough: afterstate learning. Instead of evaluating Q(state, action), the network evaluates V(afterstate) &mdash; the board after your deterministic move but before the random tile spawn. This simple conceptual shift collapsed a huge number of equivalent states, cut the parameter count by 42% (from 802K to 463K), and nearly doubled the average score to 13,722. The agent began reaching the 4096 tile.</p>
-        <p><strong>Versions 5&ndash;9</strong> were a grind of hyperparameter tuning: adjusting the cosine learning rate schedule, tweaking reward shaping weights, balancing the replay buffer size, and refining the directional bias that nudges the agent toward building a snake pattern in the top-right corner.</p>
-        <p><strong>Version 10</strong> (the model running on this site) averaged 21,293 points, with a personal best of 72,228. Roughly 47% of games reach the 2048 tile or higher &mdash; a 20&times; improvement from where it started.</p>
-
-        <!-- Training Setup -->
-        <h3 style="margin-top:32px;">Training Setup &amp; Compute</h3>
-        <div class="journey-stats-grid">
-          <div class="journey-stat">
-            <div class="journey-stat-value">12,500</div>
-            <div class="journey-stat-label">Episodes Trained</div>
-          </div>
-          <div class="journey-stat">
-            <div class="journey-stat-value">16</div>
-            <div class="journey-stat-label">Parallel Environments</div>
-          </div>
-          <div class="journey-stat">
-            <div class="journey-stat-value">250K</div>
-            <div class="journey-stat-label">Replay Buffer Size</div>
-          </div>
-          <div class="journey-stat">
-            <div class="journey-stat-value">463K</div>
-            <div class="journey-stat-label">Parameters</div>
-          </div>
-        </div>
-        <p>Training ran on a single consumer GPU with 16 parallel game environments feeding a shared replay buffer of 250,000 transitions. The agent trained on mini-batches of 256 every 8 environment steps, with a cosine learning rate schedule cycling from 1e-4 down to 2e-5 (with warm restarts doubling the cycle length each time). Soft target updates (&tau; = 0.003) replaced the traditional hard-copy target network for smoother training dynamics.</p>
-        <p>Each full training run (12,500 episodes across 16 environments = ~200,000 games) completed in a few hours. With 10 major versions plus dozens of hyperparameter sweeps, the total training budget was modest &mdash; something any ML hobbyist with a decent GPU could replicate.</p>
-
-      </div>
-
-      <!-- Section 6: Limitations -->
-      <div id="learn-limitations" class="learn-section">
-        <h2>Limitations</h2>
-        <div class="accordion">
-          <div class="accordion-item">
-            <button class="accordion-header" onclick="toggleAccordion(this)" aria-expanded="false" aria-controls="acc-limit-compute">Compute Constraints</button>
-            <div class="accordion-body" id="acc-limit-compute" role="region">
-              <p>Training was limited to a single consumer GPU. State-of-the-art 2048 agents (like n-tuple networks) are typically trained for millions of games. This agent saw ~200K games total &mdash; 1&ndash;2 orders of magnitude fewer. More compute would almost certainly improve performance, especially for discovering rare high-tile strategies that require seeing many games to learn.</p>
-            </div>
-          </div>
-          <div class="accordion-item">
-            <button class="accordion-header" onclick="toggleAccordion(this)" aria-expanded="false" aria-controls="acc-limit-ceiling">Performance Ceiling</button>
-            <div class="accordion-body" id="acc-limit-ceiling" role="region">
-              <p>The best n-tuple network agents achieve the 32,768 tile and average 400,000+ points. This DQN agent maxes out at 4096 with ~21K average. The gap is partly architectural: n-tuple networks use hand-crafted tile-pattern features with billions of weights stored in lookup tables, which is extremely sample-efficient for 2048's specific structure. DQN trades that specialization for generality.</p>
-            </div>
-          </div>
-          <div class="accordion-item">
-            <button class="accordion-header" onclick="toggleAccordion(this)" aria-expanded="false" aria-controls="acc-limit-reward">Reward Shaping Dependency</button>
-            <div class="accordion-body" id="acc-limit-reward" role="region">
-              <p>The agent relies on hand-designed reward shaping (snake strategy bonuses, directional bias, corner weighting) to learn effectively. Without these, it struggles to discover good strategies from scratch. This is a common limitation of deep RL &mdash; the algorithm is general, but practical performance often depends on domain-specific guidance.</p>
-            </div>
-          </div>
-          <div class="accordion-item">
-            <button class="accordion-header" onclick="toggleAccordion(this)" aria-expanded="false" aria-controls="acc-limit-generalize">Generalization Limits</button>
-            <div class="accordion-body" id="acc-limit-generalize" role="region">
-              <p>The agent has never seen boards with tiles above 4096 during training. If it somehow reached 8192+, it would be in uncharted territory with unpredictable behavior. The one-hot encoding has channels up to 32768, but those channels were never activated during training, so the weights are essentially random.</p>
-            </div>
-          </div>
-        </div>
-
-      </div>
-
-      <!-- Section 7: Future Work -->
-      <div id="learn-future" class="learn-section">
-        <h2>What Could Make It Better</h2>
-        <div class="improvement-cards">
-          <div class="improvement-card">
-            <div class="improvement-icon">&gt;_</div>
-            <h4>Longer Training</h4>
-            <p>The most obvious improvement. Training for 100K+ episodes (vs. 12,500) with a larger replay buffer (1M+ transitions) would let the agent encounter and learn from rare but critical board states. The cosine LR schedule already supports indefinite training with warm restarts.</p>
-          </div>
-          <div class="improvement-card">
-            <div class="improvement-icon">[+]</div>
-            <h4>Larger Network</h4>
-            <p>At 463K parameters, the network is intentionally compact. Scaling to 1&ndash;2M parameters with deeper convolutional layers or adding attention mechanisms could help the agent recognize more complex spatial patterns, especially in late-game high-tile configurations.</p>
-          </div>
-          <div class="improvement-card">
-            <div class="improvement-icon">/*</div>
-            <h4>Monte Carlo Tree Search</h4>
-            <p>Combining the learned value function with MCTS (as AlphaGo did) would let the agent "think ahead" at inference time. Even a shallow 2&ndash;3 move lookahead using the V-network as a leaf evaluator could significantly improve decision quality with manageable computation.</p>
-          </div>
-          <div class="improvement-card">
-            <div class="improvement-icon">&#x2234;</div>
-            <h4>Expectimax Integration</h4>
-            <p>Since 2048's randomness is limited to tile spawns (90% chance of 2, 10% chance of 4), an expectimax search tree can exactly compute the expected value over all possible spawns. Using the neural network as a fast board evaluator within expectimax could combine deep learning's pattern recognition with classical game tree search.</p>
-          </div>
-          <div class="improvement-card">
-            <div class="improvement-icon">&#x2261;</div>
-            <h4>N-Tuple Hybrid</h4>
-            <p>The leading 2048 programs use n-tuple networks &mdash; lookup tables indexed by patterns of tiles. A hybrid approach could use n-tuple features alongside the CNN, getting the best of both: the sample efficiency of handcrafted features and the generalization of neural networks.</p>
-          </div>
-          <div class="improvement-card">
-            <div class="improvement-icon">&#x2191;</div>
-            <h4>Curriculum &amp; Self-Play</h4>
-            <p>Starting training from pre-configured high-tile boards (curriculum learning) could give the agent more exposure to rare endgame situations. Alternatively, using the agent's own best games as demonstrations for offline RL could bootstrap performance past its current plateau.</p>
-          </div>
-        </div>
-      </div>
-
+<section class="section">
+  <h2>Eight months later, a review found four mistakes in the training code</h2>
+  <div class="ideas wide">
+    <div>
+      <h3>It was rewarded for the wrong thing</h3>
+      <p>The network had to guess the points of the move just made, which the board alone can&rsquo;t show. Now it learns only what comes after.</p>
+    </div>
+    <div>
+      <h3>It studied one game and played another</h3>
+      <p>Training assumed it could make any move. Play banned Down. Both now follow the same rules.</p>
+    </div>
+    <div>
+      <h3>Big merges barely counted</h3>
+      <p>Making 2048 was worth about twice as much as making a 4. Rewards now follow the real score.</p>
+    </div>
+    <div>
+      <h3>Learning slowed down too early</h3>
+      <p>The learning rate hit its floor after a sixth of the run. It now falls across the whole run.</p>
     </div>
   </div>
+  <p class="verdict">Did the fixes help? Not yet proven. After 500 training games each, old and new code tie: 6,278 against 6,327 points. The full-length run is still to come.</p>
 </section>
 
-</main>
+<section class="section">
+  <h2>The five ideas inside the version playing above</h2>
+  <div class="ideas">
+    <div>
+      <h3>Afterstates</h3>
+      <p>Your move is certain; only the new tile is random. So it values the board in between.</p>
+    </div>
+    <div>
+      <h3>A range, not a number</h3>
+      <p>It predicts 51 possible outcomes for each board, so it can tell safe from risky.</p>
+    </div>
+    <div>
+      <h3>Learned curiosity</h3>
+      <p>Noise inside the network decides when to try something new, and fades as it gets sure.</p>
+    </div>
+    <div>
+      <h3>Replaying surprises</h3>
+      <p>Moves it predicted badly come back more often in training.</p>
+    </div>
+    <div>
+      <h3>A nudge to the corner</h3>
+      <p>It gets a small bonus for keeping the biggest tile in the top right.</p>
+    </div>
+  </div>
+  <a class="more" href="/how-it-works">Read the full explanation</a>
+</section>
+{% endblock %}
 
-<!-- ═══ SCRIPTS ═══ -->
+{% block scripts %}
 <script src="/static/js/engine.js"></script>
 <script src="/static/js/renderer.js"></script>
-<script src="/static/js/app.js"></script>
-<script src="/static/js/demo.js"></script>
-<script src="/static/js/versus.js"></script>
-<script src="/static/js/learn.js"></script>
-
-</body>
-</html>
+<script src="/static/js/watch.js"></script>
+{% endblock %}

@@ -28,6 +28,7 @@ def test_move_explains_every_allowed_option(client):
         assert len(q) == 51 and sum(q) / 51 == pytest.approx(data["values"][a], abs=1e-3)
     # Without lookahead the move is simply the best option shown
     assert data["action"] == int(max(data["biased_values"], key=data["biased_values"].get))
+    assert data["scores"] == pytest.approx(data["biased_values"])
 
 
 @pytest.mark.parametrize("body", [

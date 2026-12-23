@@ -1,330 +1,158 @@
 // ═══════════════════════════════════════════════════════════════
-// HOW IT WORKS — Educational content interactivity
+// HOW IT WORKS — The interactive parts of the explanation
 // ═══════════════════════════════════════════════════════════════
 
-let versionData = null;
-let selectedChannel = -1;
+/** Create an element with a class name and children (or text). */
+function make(tag, className, ...children) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  el.append(...children);
+  return el;
+}
 
+// ── One-hot encoding: pick a channel, see its cells ──────────
+
+// Follows the strategy described on the page: biggest tile top right, top row in order
 const SAMPLE_BOARD = [
-  [2,    0,    4,   64],
-  [0,    8,   16,  128],
-  [2,   32,   64,  256],
   [4,  128,  512, 1024],
+  [2,   32,   64,  256],
+  [0,    8,   16,  128],
+  [2,    0,    4,   64],
 ];
 
-let _chartResizeTimer = null;
+function initEncodingDemo() {
+  const cells = SAMPLE_BOARD.flat();
+  const board = document.getElementById('encoding-board');
+  board.append(...cells.map(value => {
+    const cell = make('div', '', String(value || ''));
+    cell.dataset.value = value;
+    return cell;
+  }));
 
-function initLearn() {
-  renderEncodingDemo();
-  fetchTrainingHistory();
-  initScrollSpy();
-
-  // Debounced chart redraw on resize/orientation change
-  window.addEventListener('resize', () => {
-    clearTimeout(_chartResizeTimer);
-    _chartResizeTimer = setTimeout(() => {
-      drawVersionChart();
-    }, 250);
+  const channels = [...new Set(cells)].sort((a, b) => a - b).map(value => {
+    const grid = make('span', 'channel-grid', ...cells.map(v => make('i', v === value ? 'on' : '')));
+    const button = make('button', 'channel', value === 0 ? 'Empty' : String(value), grid);
+    button.addEventListener('click', () => select(button.getAttribute('aria-pressed') === 'true' ? null : value));
+    return { value, button };
   });
+  document.getElementById('channel-grid').append(...channels.map(c => c.button));
+
+  function select(chosen) {
+    channels.forEach(({ value, button }) => button.setAttribute('aria-pressed', String(value === chosen)));
+    board.classList.toggle('filtered', chosen !== null);
+    [...board.children].forEach((cell, i) => cell.classList.toggle('on', cells[i] === chosen));
+  }
+  select(4);
 }
 
+// ── The spread of values the network predicts for each move ──
 
-// ═══════════════════════════════════════════════════════════════
-// ONE-HOT ENCODING DEMO
-// ═══════════════════════════════════════════════════════════════
+const BINS = 25;
 
-function encodeBoard(board) {
-  const channels = Array.from({ length: 16 }, () =>
-    Array.from({ length: 4 }, () => Array(4).fill(0))
-  );
-  for (let r = 0; r < 4; r++) {
-    for (let c = 0; c < 4; c++) {
-      const val = board[r][c];
-      const ch = val === 0 ? 0 : Math.round(Math.log2(val));
-      if (ch >= 0 && ch < 16) channels[ch][r][c] = 1;
-    }
-  }
-  return channels;
-}
-
-function renderEncodingDemo() {
-  const boardEl = document.getElementById('encoding-board');
-  const gridEl = document.getElementById('channel-grid');
-  if (!boardEl || !gridEl) return;
-
-  const channels = encodeBoard(SAMPLE_BOARD);
-  const channelNames = ['Empty', '2', '4', '8', '16', '32', '64', '128',
-                         '256', '512', '1024', '2048', '4096', '8192', '16384', '32768'];
-
-  // Render main board
-  boardEl.innerHTML = '';
-  for (let r = 0; r < 4; r++) {
-    for (let c = 0; c < 4; c++) {
-      const cell = document.createElement('div');
-      cell.className = 'demo-cell';
-      cell.id = `enc-cell-${r}-${c}`;
-      cell.textContent = SAMPLE_BOARD[r][c] || '';
-      if (SAMPLE_BOARD[r][c] > 0) {
-        cell.style.color = 'var(--text)';
-      }
-      boardEl.appendChild(cell);
-    }
-  }
-
-  // Render channel mini-grids (only channels with data)
-  gridEl.innerHTML = '';
-  channels.forEach((ch, i) => {
-    const hasData = ch.flat().some(v => v > 0);
-    if (!hasData && i > 0) return;
-
-    const wrapper = document.createElement('div');
-    wrapper.className = 'channel-mini';
-    wrapper.setAttribute('role', 'button');
-    wrapper.setAttribute('tabindex', '0');
-    wrapper.setAttribute('aria-label', `Channel ${channelNames[i]}`);
-    wrapper.setAttribute('aria-pressed', 'false');
-    wrapper.onclick = () => selectChannel(i, channels);
-    wrapper.onkeydown = (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        selectChannel(i, channels);
-      }
-    };
-
-    const label = document.createElement('div');
-    label.className = 'ch-label';
-    label.textContent = channelNames[i];
-    wrapper.appendChild(label);
-
-    const grid = document.createElement('div');
-    grid.className = 'mini-grid';
-    for (let r = 0; r < 4; r++) {
-      for (let c = 0; c < 4; c++) {
-        const cell = document.createElement('div');
-        cell.className = 'mini-cell' + (ch[r][c] ? ' hot' : '');
-        grid.appendChild(cell);
-      }
-    }
-    wrapper.appendChild(grid);
-    gridEl.appendChild(wrapper);
-  });
-
-  // Pre-select the "4" channel (index 2 = log2(4))
-  selectChannel(2, channels);
-}
-
-function selectChannel(chIdx, channels) {
-  selectedChannel = selectedChannel === chIdx ? -1 : chIdx;
-
-  // Update mini-grid highlights and aria-pressed
-  const minis = document.querySelectorAll('.channel-mini');
-  minis.forEach(el => {
-    el.classList.remove('active');
-    el.setAttribute('aria-pressed', 'false');
-  });
-  if (selectedChannel >= 0) {
-    minis.forEach((el, i) => {
-      const label = el.querySelector('.ch-label').textContent;
-      const names = ['Empty', '2', '4', '8', '16', '32', '64', '128',
-                     '256', '512', '1024', '2048', '4096', '8192', '16384', '32768'];
-      const idx = names.indexOf(label);
-      if (idx === selectedChannel) {
-        el.classList.add('active');
-        el.setAttribute('aria-pressed', 'true');
-      }
-    });
-  }
-
-  // Highlight corresponding cells on main board
-  for (let r = 0; r < 4; r++) {
-    for (let c = 0; c < 4; c++) {
-      const cell = document.getElementById(`enc-cell-${r}-${c}`);
-      if (!cell) continue;
-      cell.classList.remove('highlight');
-      if (selectedChannel >= 0 && channels[selectedChannel][r][c]) {
-        cell.classList.add('highlight');
-      }
-    }
-  }
-}
-
-
-// ═══════════════════════════════════════════════════════════════
-// VERSION EVOLUTION CHART
-// ═══════════════════════════════════════════════════════════════
-
-async function fetchTrainingHistory() {
+async function initSpreads() {
+  const container = document.getElementById('spreads');
+  let data;
   try {
-    const resp = await apiFetch('/api/training-history');
-    const data = await resp.json();
-    versionData = data.versions;
-    drawVersionChart();
+    data = await fetchMove(SAMPLE_BOARD);
   } catch (e) {
-    console.error('Failed to load training history:', e);
-  }
-}
-
-function drawVersionChart() {
-  const canvas = document.getElementById('version-canvas');
-  if (!canvas || !versionData) return;
-
-  const ctx = canvas.getContext('2d');
-  const dpr = window.devicePixelRatio || 1;
-
-  // Set canvas size
-  const rect = canvas.parentElement.getBoundingClientRect();
-  canvas.width = rect.width * dpr;
-  canvas.height = 280 * dpr;
-  canvas.style.width = rect.width + 'px';
-  canvas.style.height = '280px';
-  ctx.scale(dpr, dpr);
-
-  const W = rect.width;
-  const H = 280;
-  const pad = { top: 30, right: 20, bottom: 50, left: 60 };
-  const chartW = W - pad.left - pad.right;
-  const chartH = H - pad.top - pad.bottom;
-
-  // Clear
-  ctx.fillStyle = '#12121f';
-  ctx.fillRect(0, 0, W, H);
-
-  const maxScore = Math.max(...versionData.map(v => v.avg_score)) * 1.15;
-  const barWidth = Math.min(60, chartW / versionData.length * 0.6);
-  const gap = (chartW - barWidth * versionData.length) / (versionData.length + 1);
-
-  // Grid lines
-  ctx.strokeStyle = '#2a2a40';
-  ctx.lineWidth = 1;
-  for (let i = 0; i <= 4; i++) {
-    const y = pad.top + chartH * (1 - i / 4);
-    ctx.beginPath();
-    ctx.moveTo(pad.left, y);
-    ctx.lineTo(W - pad.right, y);
-    ctx.stroke();
-
-    ctx.fillStyle = '#5a5a7a';
-    ctx.font = '11px Inter, sans-serif';
-    ctx.textAlign = 'right';
-    ctx.fillText(formatNumber(Math.round(maxScore * i / 4)), pad.left - 8, y + 4);
+    container.replaceChildren(make('p', '', 'The predictions couldn\u2019t be loaded.'));
+    return;
   }
 
-  // Bars
-  const colors = ['#4a5568', '#6b7280', '#a78bfa', '#00d4ff', '#edc22e'];
+  // All charts share one scale so they can be compared. A few guesses lie far
+  // out, so the scale covers the middle 90% and the end bars collect the rest.
+  const all = Object.values(data.quantiles).flat().sort((a, b) => a - b);
+  const lo = all[Math.floor(all.length * 0.05)];
+  const hi = all[Math.floor(all.length * 0.95)];
+  const binOf = q => Math.min(BINS - 1, Math.max(0, Math.floor((q - lo) / (hi - lo || 1) * BINS)));
 
-  versionData.forEach((v, i) => {
-    const x = pad.left + gap + i * (barWidth + gap);
-    const barH = (v.avg_score / maxScore) * chartH;
-    const y = pad.top + chartH - barH;
+  container.replaceChildren(...['Up', 'Right', 'Down', 'Left'].map((name, action) => {
+    const quantiles = data.quantiles[action];
+    const picked = action === data.action;
+    // The rules only allow Down when nothing else is possible
+    const note = quantiles
+      ? `average ${data.biased_values[action].toFixed(0)}, looking ahead ${data.scores[action].toFixed(0)}`
+      : data.legal.includes(action) ? 'ruled out' : 'not possible';
 
-    // Bar
-    const grad = ctx.createLinearGradient(x, y, x, y + barH);
-    grad.addColorStop(0, colors[i] || colors[colors.length - 1]);
-    grad.addColorStop(1, colors[i] ? colors[i] + '88' : '#edc22e88');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.roundRect(x, y, barWidth, barH, [4, 4, 0, 0]);
-    ctx.fill();
+    const counts = new Array(BINS).fill(0);
+    (quantiles || []).forEach(q => counts[binOf(q)]++);
+    const most = Math.max(1, ...counts);
+    const bins = make('div', 'bins', ...counts.map(n => {
+      const bar = make('i', '');
+      bar.style.height = `${n / most * 100}%`;
+      return bar;
+    }));
+    bins.setAttribute('aria-hidden', 'true');
+    const ends = make('div', 'ends', make('span', '', `${lo.toFixed(0)} or less`), make('span', '', `${hi.toFixed(0)} or more`));
+    return make('figure', picked ? 'spread picked' : 'spread',
+      make('figcaption', '', make('strong', '', picked ? `${name}, picked` : name), make('span', '', note)), bins, ends);
+  }));
+}
 
-    // Label
-    ctx.fillStyle = '#e0e0f0';
-    ctx.font = 'bold 11px Inter, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(`v${v.version}`, x + barWidth / 2, H - pad.bottom + 16);
+// ── Version details ──────────────────────────────────────────
 
-    // Score on top
-    ctx.fillStyle = '#8888a8';
-    ctx.font = '10px Inter, sans-serif';
-    ctx.fillText(formatNumber(v.avg_score), x + barWidth / 2, y - 6);
+async function initVersions() {
+  let versions;
+  try {
+    ({ versions } = await apiFetch('/api/training-history'));
+  } catch (e) {
+    return; // apiFetch has told the visitor; the text below covers every version
+  }
 
-    // Max tile badge
-    ctx.fillStyle = v.max_tile >= 4096 ? '#a855f7' : v.max_tile >= 2048 ? '#edc22e' : '#5a5a7a';
-    ctx.font = 'bold 9px Inter, sans-serif';
-    ctx.fillText(v.max_tile, x + barWidth / 2, H - pad.bottom + 30);
+  const buttons = versions.map(v => {
+    const button = make('button', '', String(v.version));
+    button.setAttribute('aria-label', `Version ${v.version}`);
+    button.addEventListener('click', () => show(v));
+    return button;
   });
+  document.getElementById('versions').append(...buttons);
 
-  // Y-axis label
-  ctx.save();
-  ctx.translate(14, pad.top + chartH / 2);
-  ctx.rotate(-Math.PI / 2);
-  ctx.fillStyle = '#5a5a7a';
-  ctx.font = '11px Inter, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('Avg training score', 0, 0);
-  ctx.restore();
+  function show(v) {
+    buttons.forEach((button, i) => button.setAttribute('aria-pressed', String(versions[i] === v)));
+    const text = {
+      title: `Version ${v.version}: ${v.name}`,
+      description: v.description,
+      stats: `Over fresh games: average ${formatNumber(v.avg_score)}, best ${formatNumber(v.best_score)}, highest tile ${v.max_tile}. The network has ${formatNumber(v.params)} parameters.`,
+      insight: v.key_insight,
+      techniques: `Uses: ${v.techniques.join(', ')}.`,
+    };
+    for (const [id, value] of Object.entries(text)) document.getElementById(`vd-${id}`).textContent = value;
+  }
+  show(versions[versions.length - 1]);
+}
 
-  // Click handler
-  canvas.onclick = (e) => {
-    const rect = canvas.getBoundingClientRect();
-    const mx = e.clientX - rect.left;
-    versionData.forEach((v, i) => {
-      const x = pad.left + gap + i * (barWidth + gap);
-      if (mx >= x && mx <= x + barWidth) {
-        showVersionDetail(v);
+// ── Highlight the section being read ─────────────────────────
+
+/** The last section that starts in the top third of the window. */
+function initSectionNav() {
+  const sections = [...document.querySelectorAll('.explain-section')];
+  const nav = document.querySelector('.explain-nav');
+  let current = null;
+
+  function update() {
+    const atBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
+    const started = sections.filter(s => s.getBoundingClientRect().top <= window.innerHeight / 3);
+    const section = atBottom ? sections[sections.length - 1] : started[started.length - 1] || sections[0];
+    if (section === current) return;
+    current = section;
+
+    nav.querySelectorAll('a').forEach(link => {
+      const active = link.hash === `#${section.id}`;
+      link.classList.toggle('active', active);
+      if (active) {
+        link.setAttribute('aria-current', 'true');
+        nav.scrollTo({ left: link.offsetLeft - nav.offsetLeft - 12 }); // the phone layout scrolls sideways
+      } else {
+        link.removeAttribute('aria-current');
       }
     });
-  };
+  }
+
+  window.addEventListener('scroll', update, { passive: true });
+  update();
 }
 
-function showVersionDetail(v) {
-  const el = document.getElementById('version-detail');
-  el.classList.add('visible');
-  document.getElementById('vd-title').textContent = `v${v.version}: ${v.name}`;
-  document.getElementById('vd-description').textContent = v.description;
-  document.getElementById('vd-stats').innerHTML =
-    `Avg: <strong>${formatNumber(v.avg_score)}</strong> &bull; Best: <strong>${formatNumber(v.best_score)}</strong> &bull; Max tile: <strong>${v.max_tile}</strong> &bull; Params: <strong>${formatNumber(v.params)}</strong>`;
-  document.getElementById('vd-insight').textContent = v.key_insight;
-
-  const tagsEl = document.getElementById('vd-tags');
-  tagsEl.innerHTML = '';
-  v.techniques.forEach(t => {
-    const tag = document.createElement('span');
-    tag.className = 'tech-tag';
-    tag.textContent = t;
-    tagsEl.appendChild(tag);
-  });
-}
-
-
-// ═══════════════════════════════════════════════════════════════
-// ACCORDION
-// ═══════════════════════════════════════════════════════════════
-
-function toggleAccordion(header) {
-  const item = header.parentElement;
-  const isOpen = item.classList.toggle('open');
-  header.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-}
-
-
-// ═══════════════════════════════════════════════════════════════
-// SCROLL SPY
-// ═══════════════════════════════════════════════════════════════
-
-function scrollLearn(e, id) {
-  e.preventDefault();
-  document.getElementById(id).scrollIntoView({ behavior: 'smooth' });
-}
-
-function initScrollSpy() {
-  const sections = document.querySelectorAll('.learn-section');
-  const links = document.querySelectorAll('.learn-nav a');
-
-  const observer = new IntersectionObserver((entries) => {
-    entries.forEach(entry => {
-      if (entry.isIntersecting) {
-        links.forEach(l => {
-          l.classList.remove('active');
-          l.removeAttribute('aria-current');
-        });
-        const link = document.querySelector(`.learn-nav a[href="#${entry.target.id}"]`);
-        if (link) {
-          link.classList.add('active');
-          link.setAttribute('aria-current', 'true');
-        }
-      }
-    });
-  }, { threshold: 0.3 });
-
-  sections.forEach(s => observer.observe(s));
-}
+initEncodingDemo();
+initSpreads();
+initVersions();
+initSectionNav();
