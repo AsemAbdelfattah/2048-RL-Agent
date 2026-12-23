@@ -1,13 +1,44 @@
-{% extends "base.html" %}
-{% block title %}My laptop learned 2048 over a long weekend{% endblock %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Learning 2048 with a relay of seven neural networks</title>
+<meta name="description" content="Seven neural networks, trained by reinforcement learning on one laptop, take turns to play 2048. Watch them choose moves, play against them, or read how they were trained.">
+<meta name="theme-color" content="#faf8ef">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Learning 2048 with a relay of seven neural networks">
+<meta property="og:description" content="Seven neural networks, trained by reinforcement learning on one laptop, take turns to play 2048. Watch them choose moves, play against them, or read how they were trained.">
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+<a href="#main" class="skip-link">Skip to main content</a>
 
-{% block main %}
+<div class="page">
+<header class="site-header">
+  <a class="site-name" href="#main">{{ site.name or "2048 agent" }}</a>
+  <nav aria-label="On this page">
+    <a href="#play">Play</a>
+    <a href="#relay">The relay</a>
+    <a href="#results">Results</a>
+    <a href="#how-it-works">How it works</a>
+    <a href="#limits">Limits</a>
+    {% if site.code_url %}<a href="{{ site.code_url }}">Code</a>{% endif %}
+    {% if site.email or site.cv_url %}<a href="#contact">Contact</a>{% endif %}
+  </nav>
+</header>
+
+<main id="main" tabindex="-1">
 <div class="hero">
   <div class="hero-words">
-    <h1>My laptop learned 2048 over a long weekend</h1>
-    <p>It makes the 2048 tile in 70% of its games. Watch it play one: the big board is the game now, and the small ones show every move it could make and how each one scored.</p>
+    <h1>Learning 2048 with a relay of seven neural networks</h1>
+    <p>The agent reaches the 32768 tile in 30% of its games. It does not search ahead, and no strategy is built in. The large board shows the game in progress. The small boards show each possible move, and how many fewer points the agent expects from the moves it does not choose.</p>
     <div class="btn-row">
-      <a class="btn" href="/play">Play against it</a>
+      <a class="btn" href="#play">Play against it</a>
       <button class="btn quiet" id="btn-play">Play</button>
       <button class="btn quiet" id="btn-next">Next move</button>
     </div>
@@ -31,123 +62,392 @@
   </div>
 </div>
 
-<section class="section">
-  <h2>The network alone reaches 2048 in 2% of games. Two rules and one look ahead make it 70%.</h2>
-  <div class="scroll-x" tabindex="0" role="group" aria-label="Results table">
-    <table class="results">
-      <thead>
-        <tr><th scope="col">What picks the move</th><th scope="col">Average score</th><th scope="col">Reaches 2048</th><th scope="col">Games tested</th></tr>
-      </thead>
-      <tbody>
-        <tr>
-          <th scope="row">The network alone <span>It scores each board it could move to and takes the best.</span></th>
-          <td><span class="number">8,491</span><span class="bar" style="width: 27.5%"></span></td>
-          <td class="number">2%</td>
-          <td>500</td>
-        </tr>
-        <tr>
-          <th scope="row">With two hand-written rules <span>Never press Down unless forced. Lean towards Up and Right.</span></th>
-          <td><span class="number">18,646</span><span class="bar" style="width: 60.4%"></span></td>
-          <td class="number">37%</td>
-          <td>500</td>
-        </tr>
-        <tr>
-          <th scope="row">With one look ahead <span>For each move, average over every tile that could appear next.</span></th>
-          <td><span class="number">30,847</span><span class="bar" style="width: 100%"></span></td>
-          <td class="number">70%</td>
-          <td>120</td>
-        </tr>
-      </tbody>
-    </table>
+<section class="section" id="play">
+  <h2>Play against the agent</h2>
+  <p>Both games start from the same board. The agent makes one move for each of yours.</p>
+  <div class="versus">
+    <section class="player ai" aria-labelledby="ai-title">
+      <div class="player-info">
+        <h3 id="ai-title">Agent</h3>
+        <div class="player-score" id="vs-ai-score">0</div>
+        <p class="player-note">Seven networks, no search</p>
+      </div>
+      <div class="board-wrap">
+        <div class="board" id="versus-ai-board" role="img" aria-label="The agent's board"></div>
+        <div class="game-over" id="versus-ai-gameover" aria-hidden="true">Game over</div>
+      </div>
+    </section>
+
+    <section class="player you" aria-labelledby="you-title">
+      <div class="player-info">
+        <h3 id="you-title">You</h3>
+        <div class="player-score" id="vs-human-score">0</div>
+      </div>
+      <div class="board-wrap">
+        <div class="board" id="versus-human-board" role="img" tabindex="-1" aria-label="Your board"></div>
+        <div class="game-over" id="versus-human-gameover" aria-hidden="true">Game over</div>
+        <button class="board-cover" id="btn-start"><span class="btn" id="start-label">Start</span></button>
+      </div>
+    </section>
   </div>
+
+  <div class="versus-foot">
+    <p><span class="touch-only">Swipe on your board to move.</span><span class="keys-only">Arrow keys move the tiles, N starts a new game, Esc returns the keys to the page.</span> <span id="vs-status"></span></p>
+    <button class="btn quiet" id="btn-new-game">New game</button>
+  </div>
+
+  <div class="touch-controls" role="group" aria-label="Move tiles">
+    <button class="btn quiet" data-action="0" aria-label="Up">&uarr;</button>
+    <button class="btn quiet" data-action="3" aria-label="Left">&larr;</button>
+    <button class="btn quiet" data-action="1" aria-label="Right">&rarr;</button>
+    <button class="btn quiet" data-action="2" aria-label="Down">&darr;</button>
+  </div>
+
+  <dialog class="result" id="versus-result" aria-labelledby="vs-result-title" aria-describedby="vs-result-reason">
+    <h2 id="vs-result-title"></h2>
+    <p id="vs-result-reason"></p>
+    <div class="scores">
+      <div>You <strong id="vs-result-human"></strong></div>
+      <div>Agent <strong id="vs-result-ai"></strong></div>
+    </div>
+    <button class="btn" id="btn-play-again">Play again</button>
+  </dialog>
 </section>
 
-<section class="section" id="weekend">
-  <h2>Five versions in a row scored worse than the first. Then it learned to judge the board.</h2>
-  <p>Ten versions, one M1 Pro, Thursday night to Monday morning in March 2026. Height is the average score over fresh games, width is how long the version trained. Brown versions scored each move. Orange ones score the board a move leads to.</p>
-  <div class="scroll-x" tabindex="0" role="group" aria-label="Training runs over the weekend">
+<section class="section" id="relay">
+  <h2>Each network plays one stage of the game</h2>
+  <p>Each move adds a tile of 2 or 4, and merging does not change the sum of the tiles. The sum therefore grows at a nearly constant rate, whatever the player does, and can serve as a measure of progress. I divided the game at six values of this sum and trained a separate network for each stage.</p>
+  <p>In the chart, width shows the part of the game a network plays, starting at the tile sum where it takes over. Height shows the share of 2,000 test games that reached that stage.</p>
+  <div class="scroll-x" tabindex="0" role="group" aria-label="The seven networks and how many games reach each one">
     <ol class="timeline">
-      {% for night in timeline.nights %}
-      <li class="night" aria-hidden="true" style="left: {{ (night.start / timeline.hours * 100) | round(2) }}%; width: {{ (night.hours / timeline.hours * 100) | round(2) }}%"><span>{{ night.name }}</span></li>
-      {% endfor %}
-      {% set top = timeline.runs | map(attribute="avg_score") | max %}
-      {% for run in timeline.runs %}
-      <li class="run {{ run.judges }}{% if run.version in (4, 5, 6) %} brief{% endif %}" style="left: {{ (run.start / timeline.hours * 100) | round(2) }}%; width: {{ (run.hours / timeline.hours * 100) | round(2) }}%; height: {{ (run.avg_score / top * 76) | round(1) }}%">
-        <span class="run-name">{% if loop.first %}Version {% else %}<span class="sr-only">Version </span>{% endif %}{{ run.version }}</span>
-        <span class="run-score">{{ "{:,}".format(run.avg_score) }}</span>
+      {% for stretch in relay.stretches %}
+      {% set end = relay.end if loop.last else loop.nextitem.start %}
+      <li class="run" style="left: {{ (stretch.start / relay.end * 100) | round(2) }}%; width: calc({{ ((end - stretch.start) / relay.end * 100) | round(2) }}% - 2px); height: {{ (stretch.reached * 76) | round(1) }}%">
+        <span class="run-name"><strong>Network {{ loop.index }}</strong><br>from {{ "{:,}".format(stretch.start) }}</span>
+        <span class="run-score">{{ (stretch.reached * 100) | round | int }}%</span>
       </li>
       {% endfor %}
     </ol>
   </div>
   <div class="ideas">
     <div>
-      <h3>Versions 2 to 6: more was not better</h3>
-      <p>Six new techniques at once, then twice the network, and the score kept falling. Versions 4 to 6 also trained for only one to two hours each, so part of the drop is short runs.</p>
+      <h3>Where the stages end</h3>
+      <p>Most games are lost shortly before a large merge, when the board is full of large tiles. Each stage therefore covers one full build-up and ends just after the merge.</p>
     </div>
     <div>
-      <h3>Version 7: judge the board, not the move</h3>
-      <p>It passed version 1 after a third as many moves. It also began predicting a range of outcomes and learning when to explore, so the runs can&rsquo;t say which change mattered most.</p>
+      <h3>Order of training</h3>
+      <p>The last stage is trained first. Its finished network then provides the value of the boards where the previous stage ends. This has been done with lookup tables. To my knowledge, these are the first neural networks for 2048 trained in this order.</p>
     </div>
     <div>
-      <h3>Version 10: the one playing above</h3>
-      <p>12,500 games and 11.9 million moves in 10.5 hours. Versions 7 to 10 also play with the two hand-written rules, so part of their lead comes from those.</p>
+      <h3>Starting positions</h3>
+      <p>Training for a stage starts from the opening or from boards the agent reached in its own games. No tiles are placed by hand.</p>
     </div>
+  </div>
+  <div class="answers">
+    <details>
+      <summary>Why one network was not enough</summary>
+      <div class="details-body">
+        <p>A single network averaged 247,632 points but did not reach 32768 in 1,500 games. It had never trained on the boards just before that merge, and had learned to expect the game to end there. In the relay, separate networks are trained on that part of the game.</p>
+      </div>
+    </details>
+    <details>
+      <summary>The six dividing points</summary>
+      <div class="details-body">
+        <p>The game is divided at tile sums of 4,224, 8,448, 16,640, 24,832, 28,928 and 33,024, shortly after the large merges. I chose these values by hand from where games ended. All four moves from a board lead to the same sum, so each decision is made by a single network.</p>
+      </div>
+    </details>
+    <details>
+      <summary>Training from the last stage to the first</summary>
+      <div class="details-body">
+        <p>Training games stop where the stage ends. The value of the boards reached there comes from the network of the next stage, which is already trained and stays fixed.</p>
+        <div class="diagram flow">
+          <span>Network 7 <small>learns the end of the game</small></span> &rarr;
+          <span>Network 6 <small>learns to reach boards that 7 rates highly</small></span> &rarr;
+          <span>&hellip;</span> &rarr;
+          <span>Network 1 <small>learns the opening</small></span>
+        </div>
+        <p>Training took two rounds. The first needed a rough pass from start to end, because late boards can only be collected once an agent reaches them. The second started from boards the first relay had reached. Network 1 comes from the first round, and network 2 was added last.</p>
+      </div>
+    </details>
+    <details>
+      <summary>Relation to earlier work</summary>
+      <div class="details-body">
+        <p>Dividing 2048 into stages, starting from the agent&rsquo;s own boards and averaging over the next tile are established methods (<a href="https://arxiv.org/abs/1606.07374">Yeh and others</a>, <a href="https://arxiv.org/abs/1604.05085">Ja&#347;kowski</a>, <a href="https://doi.org/10.1109/TG.2025.3606517">Wang and Matsuzaki</a>). The 4&times;3 board has been <a href="https://arxiv.org/abs/2510.04580">solved exactly</a> by working backwards through the tile sum, and a <a href="https://github.com/ErinP123/MultiStageTD2048">student project</a> trained two stages of lookup tables from last to first.</p>
+      </div>
+    </details>
   </div>
 </section>
 
-<section class="section">
-  <h2>Eight months later, a review found four mistakes in the training code</h2>
-  <div class="ideas wide">
-    <div>
-      <h3>It was rewarded for the wrong thing</h3>
-      <p>The network had to guess the points of the move just made, which the board alone can&rsquo;t show. Now it learns only what comes after.</p>
-    </div>
-    <div>
-      <h3>It studied one game and played another</h3>
-      <p>Training assumed it could make any move. Play banned Down. Both now follow the same rules.</p>
-    </div>
-    <div>
-      <h3>Big merges barely counted</h3>
-      <p>Making 2048 was worth about twice as much as making a 4. Rewards now follow the real score.</p>
-    </div>
-    <div>
-      <h3>Learning slowed down too early</h3>
-      <p>The learning rate hit its floor after a sixth of the run. It now falls across the whole run.</p>
-    </div>
+<section class="section" id="results">
+  <h2>The relay averages 377,000 points, a single network 301,000</h2>
+  <p>Average scores over separate test games. Orange marks this project and brown marks published results. None of these players searches ahead. The last one is the closest to the relay: it also divides the game into stages, but uses lookup tables instead of neural networks.</p>
+  <div class="scroll-x" tabindex="0" role="group" aria-label="Results table">
+    <table class="results">
+      <thead>
+        <tr><th scope="col">Player</th><th scope="col">Average score</th><th scope="col">Reaches 32768</th><th scope="col">Test games</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row">One network <span>97 million moves of training.</span></th>
+          <td><span class="number">247,632</span><span class="bar" style="width: 60.0%"></span></td>
+          <td class="number">0%</td>
+          <td>1,500</td>
+        </tr>
+        <tr>
+          <th scope="row">The same network, trained for longer <span>357 million moves, about as much computing as a relay of six networks, which averaged 371,328.</span></th>
+          <td><span class="number">300,792</span><span class="bar" style="width: 72.9%"></span></td>
+          <td class="number">0.05%</td>
+          <td>2,000</td>
+        </tr>
+        <tr class="published">
+          <th scope="row"><a href="https://doi.org/10.1109/TG.2025.3606517">Wang and Matsuzaki, 2026</a> <span>One network, 2,250 million moves.</span></th>
+          <td><span class="number">337,168</span><span class="bar" style="width: 81.7%"></span></td>
+          <td class="number">19.7%</td>
+          <td>300</td>
+        </tr>
+        <tr class="published">
+          <th scope="row"><a href="https://doi.org/10.32149/0002000372">Wang, 2025</a> <span>One network, up to 4,750 million moves.</span></th>
+          <td><span class="number">364,083</span><span class="bar" style="width: 88.3%"></span></td>
+          <td class="number">23.3%</td>
+          <td>300</td>
+        </tr>
+        <tr>
+          <th scope="row">Relay of seven networks <span>617 million moves. This is the agent shown above.</span></th>
+          <td><span class="number">377,299</span><span class="bar" style="width: 91.5%"></span></td>
+          <td class="number">30.0%</td>
+          <td>2,000</td>
+        </tr>
+        <tr class="published">
+          <th scope="row"><a href="https://arxiv.org/abs/2111.11090">Guei, Chen and Wu, 2021</a> <span>Three stages of lookup tables, about 400 million weights. More than 200 million games of training.</span></th>
+          <td><span class="number">412,492</span><span class="bar" style="width: 100%"></span></td>
+          <td class="number">33.6%</td>
+          <td>1 million</td>
+        </tr>
+      </tbody>
+    </table>
   </div>
-  <p class="verdict">Did the fixes help? Not yet proven. After 500 training games each, old and new code tie: 6,278 against 6,327 points. The full-length run is still to come.</p>
+  <p>The relay reaches 16384 in 80% of its games, 8192 in 95% and 2048 in 99.7%. Its highest score was 631,748.</p>
+  <p class="verdict">Why it matters: with longer training, a single network still reached 32768 only once in 2,000 games. The relay reaches it in 30%, and its average is 91% of the lookup tables&rsquo; with about 3% of their weights. Dividing a long task into stages and training the last one first may also help in other problems where the hardest part comes late and is rarely seen in training. I have not tested this.</p>
+  <div class="answers">
+    <details>
+      <summary>The effect of longer training</summary>
+      <div class="details-body">
+        <p>I trained the single network for another 260 million moves, about as much computing as the relay had used by its second round. Its average rose to 300,792 points, and it reached 32768 once in 2,000 games. The relay, which had six networks at that point, averaged 371,328 and reached 32768 in 29.5%. Longer training alone therefore does not explain the difference. The seventh network was added later.</p>
+        <p>How much of the difference comes from the relay&rsquo;s larger number of weights was not measured. The 617 million moves exclude games played to collect starting boards, and 150 million moves of experiments that were not used.</p>
+      </div>
+    </details>
+    <details>
+      <summary>Independent check</summary>
+      <div class="details-body">
+        <p>A separate program, with its own copy of the rules, the networks and the random tiles, played 600 further games. It averaged 367,618 points, with a standard error of 6,715, and reached 32768 in 27.5%. The project&rsquo;s own player averaged 384,734 over another 500 games. All 3,100 games together average 376,625 points, with 32768 in 29.8%.</p>
+      </div>
+    </details>
+  </div>
 </section>
 
-<section class="section">
-  <h2>The five ideas inside the version playing above</h2>
+<section class="section" id="how-it-works">
+  <h2>How each network is trained</h2>
   <div class="ideas">
     <div>
-      <h3>Afterstates</h3>
-      <p>Your move is certain; only the new tile is random. So it values the board in between.</p>
+      <h3>Valuing boards</h3>
+      <p>The result of a move is certain, and only the tile that follows is random. The network estimates the value of the board between the two.</p>
     </div>
     <div>
-      <h3>A range, not a number</h3>
-      <p>It predicts 51 possible outcomes for each board, so it can tell safe from risky.</p>
+      <h3>Reward from the score only</h3>
+      <p>There are no hand-written rules and no bonuses for orderly boards. The only reward is the points the game gives for a merge.</p>
     </div>
     <div>
-      <h3>Learned curiosity</h3>
-      <p>Noise inside the network decides when to try something new, and fades as it gets sure.</p>
+      <h3>Averaging over the next tile</h3>
+      <p>The network learns from the exact average over all possible next tiles. In one comparison, this raised the average score by 82,000 points.</p>
     </div>
     <div>
-      <h3>Replaying surprises</h3>
-      <p>Moves it predicted badly come back more often in training.</p>
+      <h3>Single use of each move</h3>
+      <p>Each move is used for training once and then discarded. A run that used each move about 32 times got worse with further training.</p>
     </div>
     <div>
-      <h3>A nudge to the corner</h3>
-      <p>It gets a small bonus for keeping the biggest tile in the top right.</p>
+      <h3>Symmetry</h3>
+      <p>Rotated and mirrored boards are equivalent. All eight versions are converted to the same one before the network sees them.</p>
+    </div>
+    <div>
+      <h3>More late positions</h3>
+      <p>Only strong games reach late boards. To provide more of them, half of the training games restart from the middle of the game just played.</p>
     </div>
   </div>
-  <a class="more" href="/how-it-works">Read the full explanation</a>
-</section>
-{% endblock %}
+  <div class="topic">
+    <h3>Reinforcement learning</h3>
+    <div>
+      <p>In reinforcement learning, an agent learns by trial. It is given no examples of correct moves. It plays, observes how many points it receives, and adjusts its estimates. The networks on this page were trained on 617 million moves in about nine hours on one laptop (Apple M1 Pro), or more than 18,000 moves a second.</p>
+      <p>Common strategies, such as keeping the largest tile in a corner, are not built in.</p>
 
-{% block scripts %}
+      <div class="diagram flow">
+        <span>Agent <small>observes the board</small></span> &rarr;
+        <span>Action <small>up, right, down or left</small></span> &rarr;
+        <span>Game <small>slides, merges, adds a tile</small></span> &rarr;
+        <span>Points and new board <small>returned to the agent</small></span>
+      </div>
+
+      <p>The main difficulty is delay. Preparing a merge earns nothing at first and may pay off hundreds of moves later. The agent therefore needs an estimate of the long-term value of a board, in addition to the points of the current move.</p>
+    </div>
+  </div>
+  <div class="topic">
+    <h3>Estimating the value of a board</h3>
+    <div>
+      <p>The board after a move, before the new tile appears, is called the afterstate. For each afterstate the network outputs one number, its value: the points it expects from there to the end of the game.</p>
+      <p>To choose a move, the agent works out the afterstate of each possible move and adds the points of the move to the value of that afterstate.</p>
+      <div class="diagram">
+        <pre>value(move) = points of the move + V(afterstate)
+
+The agent plays the move with the highest value.</pre>
+      </div>
+
+      <h4>Training targets</h4>
+      <p>The true value of a board is unknown, so the network learns from its own estimates one move later. The target for a board is the value of the best next move, averaged over every tile that could appear: a 2 in 90% of cases or a 4 in 10%, in any empty cell.</p>
+      <div class="diagram">
+        <pre>V(afterstate)  &larr;  average over every possible new tile of
+                  the best move&rsquo;s points + V(next afterstate)</pre>
+      </div>
+      <p>This is a form of the Bellman equation, which also underlies the Deep Q-Networks (DQN) that learned Atari games in 2015.</p>
+
+      <h4>Differences from a standard DQN</h4>
+      <details>
+        <summary>No replay memory</summary>
+        <div class="details-body">
+          <p>A standard DQN stores its moves and trains on them many times. In a test here, an agent that used each move about 32 times began to predict ever longer games while its actual games got no longer. Using each move once avoided this.</p>
+        </div>
+      </details>
+      <details>
+        <summary>No random moves</summary>
+        <div class="details-body">
+          <p>Many agents play an occasional random move to explore. In 2048 the random tiles already produce new boards, so this agent always plays the move with the highest estimated value.</p>
+        </div>
+      </details>
+    </div>
+  </div>
+  <div class="topic">
+    <h3>Board encoding</h3>
+    <div>
+      <p>Tile values range from 2 to 32768, and neural networks handle such widely spaced numbers poorly. The board is therefore converted into 16 yes-or-no grids, called channels: one for empty cells and one for each tile value.</p>
+      <p>Select a channel to see which cells it marks.</p>
+
+      <div class="encoding">
+        <div class="sample-board" id="encoding-board" role="img" aria-label="Sample board. Rows from the top: 4, 128, 512, 1024; 2, 32, 64, 256; empty, 8, 16, 128; 2, empty, 4, 64"></div>
+        <div class="channels" id="channel-grid" role="group" aria-label="Channels"></div>
+      </div>
+    </div>
+  </div>
+  <div class="topic">
+    <h3>The neural network</h3>
+    <div>
+      <p>Each network has two convolutional layers, which examine 2&times;2 blocks of cells, and three fully connected layers, which reduce the result to one number. The design comes from Matsuzaki&rsquo;s <a href="https://doi.org/10.2197/ipsjjip.29.336">2021 paper</a>. I added layer normalization, which keeps the inputs of the two hidden layers in a stable range. Without it, one run here collapsed from 28,539 points to 481.</p>
+
+      <div class="diagram flow">
+        <span>Board <small>16 &times; 4 &times; 4</small></span> &rarr;
+        <span>Conv2d <small>256 &times; 3 &times; 3</small></span> &rarr;
+        <span>Conv2d <small>512 &times; 2 &times; 2</small></span> &rarr;
+        <span>Flatten <small>2,048</small></span> &rarr;
+        <span>Linear <small>1,024, then 256</small></span> &rarr;
+        <span>Output <small>points to come</small></span>
+      </div>
+
+      <p>The first four networks have this size, with 2.9 million weights each. The last three use layers half as wide, with 730,241 weights each. Only one network is used for each move.</p>
+
+      <h4>Estimates for the sample board</h4>
+      <p>Each number is the points of the move plus the points the first network expects after it.</p>
+      <dl class="facts" id="expectations">
+        {% for name in ["Up", "Right", "Down", "Left"] %}
+        <div><dt>{{ name }}</dt><dd>&hellip;</dd></div>
+        {% endfor %}
+      </dl>
+    </div>
+  </div>
+  <div class="topic">
+    <h3>Training one network</h3>
+    <div>
+      <p>1,024 games run in parallel. Each step produces 1,024 new boards, which are used for training once and then discarded.</p>
+
+      <details>
+        <summary>Averaging over the next tile</summary>
+        <div class="details-body">
+          <p>Agents usually learn from the single tile that appeared. Here every possible tile contributes, weighted by its probability, as in the refining stage of <a href="https://doi.org/10.1109/TG.2025.3606517">Wang and Matsuzaki</a>. I continued training one network for 30 million moves with and without this change. The averages were 247,595 points with it and 165,139 without it. This is a single pair of runs.</p>
+        </div>
+      </details>
+      <details>
+        <summary>Optimizer</summary>
+        <div class="details-body">
+          <p>The large weight matrices are trained with Muon, which takes steps of equal size in all directions of a matrix. The learning rate decreases over each run.</p>
+        </div>
+      </details>
+      <details>
+        <summary>Averaged weights</summary>
+        <div class="details-body">
+          <p>Training uses the latest weights. The tests and the networks on this page use a running average of recent weights, which is more stable.</p>
+        </div>
+      </details>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="limits">
+  <h2>Limitations</h2>
+  <div class="ideas wide">
+    <div>
+      <h3>One training run</h3>
+      <p>The relay has been trained once. Single networks varied considerably between runs: five runs of the same small network scored between 106,496 and 145,756. How much a second relay would differ is not yet known.</p>
+    </div>
+    <div>
+      <h3>Lookup tables score higher</h3>
+      <p>The strongest 2048 programs use large lookup tables, and searching several moves ahead improves them further. With such a search, <a href="https://arxiv.org/abs/2111.11090">Guei and others</a> report an average of 625,377 points and 32768 in 72% of games. This agent only compares the results of its four possible moves.</p>
+    </div>
+    <div>
+      <h3>Little progress beyond 32768</h3>
+      <p>After 32768, the next major step is a 16384 tile beside it. None of the 600 test games that reached 32768 got that far. A 65536 tile cannot be represented, because the board encoding ends at 32768.</p>
+    </div>
+    <div>
+      <h3>Stages chosen by hand</h3>
+      <p>I set the dividing points according to where games were lost. They do not tell the agent how to play, but they are a human choice, and other points might work better.</p>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <h2>Next steps</h2>
+  <div class="ideas">
+    <div>
+      <h3>A second training run</h3>
+      <p>Training again from scratch with different random tiles would show how much the score depends on chance.</p>
+    </div>
+    <div>
+      <h3>Fewer weights</h3>
+      <p>Seven networks may be more than the task requires. Smaller ones would help separate the effect of the training order from the effect of size.</p>
+    </div>
+    <div>
+      <h3>Searching one move ahead</h3>
+      <p>This raised the single network from about 247,600 points to 323,957 over 300 games. It has not been tested with the relay.</p>
+    </div>
+  </div>
+</section>
+</main>
+
+{% if site.name or site.email or site.code_url or site.cv_url %}
+<footer class="site-footer" id="contact">
+  <p>{% if site.name %}Built by {{ site.name }}{% endif %}</p>
+  {% if site.email %}<a href="mailto:{{ site.email }}">{{ site.email }}</a>{% endif %}
+  {% if site.code_url %}<a href="{{ site.code_url }}">Code</a>{% endif %}
+  {% if site.cv_url %}<a href="{{ site.cv_url }}">CV</a>{% endif %}
+</footer>
+{% else %}
+<div class="site-footer"></div>
+{% endif %}
+</div>
+
+<div id="announcer" class="sr-only" aria-live="polite"></div>
+<div id="toasts" role="status"></div>
+
+<script src="/static/js/app.js"></script>
 <script src="/static/js/engine.js"></script>
 <script src="/static/js/renderer.js"></script>
 <script src="/static/js/watch.js"></script>
-{% endblock %}
+<script src="/static/js/versus.js"></script>
+<script src="/static/js/learn.js"></script>
+</body>
+</html>

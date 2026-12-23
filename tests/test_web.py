@@ -3,14 +3,15 @@ import time
 import pytest
 
 import app as web_app
+from conftest import CHECKPOINT, RELAY
 from game_session import SessionManager
+from inference import InferenceAgent
 
 GOOD = [[2, 0, 0, 0], [0, 2, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]
 
 
 @pytest.fixture(scope="module")
 def client():
-    web_app.SETTINGS["depth"] = 0  # keep the suite fast; depth 1 is covered in test_policy
     return web_app.app.test_client()
 
 
@@ -20,15 +21,28 @@ def test_move_valid(client):
     assert r.get_json()["action"] in r.get_json()["legal"]
 
 
-def test_move_explains_every_allowed_option(client):
+def test_move_scores_every_option_and_names_the_network(client):
     data = client.post("/api/move", json={"board": GOOD}).get_json()
-    allowed = {str(a) for a in data["legal"] if a != 2}  # DOWN is blocked while others are legal
+    assert set(data["scores"]) == {str(a) for a in data["legal"]}      # no move is ruled out
+    assert data["action"] == int(max(data["scores"], key=data["scores"].get))
+    assert (data["network"], data["networks"]) == (1, 7)
+    late = [[32768, 512, 2, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]
+    assert client.post("/api/move", json={"board": late}).get_json()["network"] == 7
+
+
+def test_a_single_checkpoint_still_explains_every_allowed_option(client, monkeypatch):
+    monkeypatch.setattr(web_app, "_agent", InferenceAgent(CHECKPOINT))
+    data = client.post("/api/move", json={"board": GOOD}).get_json()
+    allowed = {str(a) for a in data["legal"] if a != 2}  # version 10 may not press Down while others are legal
     assert set(data["quantiles"]) == set(data["values"]) == set(data["biased_values"]) == allowed
     for a, q in data["quantiles"].items():
         assert len(q) == 51 and sum(q) / 51 == pytest.approx(data["values"][a], abs=1e-3)
-    # Without lookahead the move is simply the best option shown
-    assert data["action"] == int(max(data["biased_values"], key=data["biased_values"].get))
     assert data["scores"] == pytest.approx(data["biased_values"])
+
+
+def test_relay_refuses_lookahead():
+    with pytest.raises(ValueError):
+        InferenceAgent(RELAY, depth=1)
 
 
 @pytest.mark.parametrize("body", [

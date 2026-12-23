@@ -7,6 +7,8 @@ One implementation, used everywhere a trained network picks a move:
     action = policy.select_action(board)            # board: raw 4×4 tile values
     action = policy.select_action(board, depth=1)   # + one ply of expectimax
 
+    relay = load_policy("checkpoint/relay")         # a folder of networks that take turns
+
 depth=0 scores each move from the network alone. depth=1 also averages over
 every possible tile spawn after the move and assumes the best reply, which
 costs a few hundred network evaluations per move (~3 ms on one M1 Pro core)
@@ -18,6 +20,8 @@ Three value formulations are supported (see Config.value_target):
   • "legacy":     Q(s,a) = V(x(s,a))  — the v1–v10 checkpoints
 """
 
+import json
+import os
 from copy import deepcopy
 
 import numpy as np
@@ -222,3 +226,63 @@ class Policy:
                 0, owner_t, probs_t * board_quality(succ, cfg))
             q = step + shaping - board_quality(board_log2.unsqueeze(0), cfg)[0] + cfg.gamma * expected
         return torch.where(legal, q, torch.full_like(q, float("-inf"))) + prior
+
+
+# ── Networks that take turns ─────────────────────────────────────────
+
+class RelayPolicy:
+    """
+    The relay of stretches.py for playing only: policies[i] plays from a board
+    total of cuts[i - 1] to just below cuts[i]. All moves from a board lead to the
+    same total, so one network makes the whole decision. Needs neither numba nor MLX.
+    """
+
+    def __init__(self, policies: list[Policy], cuts: list[int]):
+        if len(policies) != len(cuts) + 1 or list(cuts) != sorted(set(cuts)):
+            raise ValueError("a relay needs rising cuts and one network more than it has cuts")
+        self.policies, self.cuts = policies, np.array(cuts, np.int64)
+
+    @classmethod
+    def load(cls, folder: str, device: str = "cpu") -> "RelayPolicy":
+        """A folder written by `stretches.py export`."""
+        with open(os.path.join(folder, "relay.json"), encoding="utf-8") as f:
+            relay = json.load(f)
+        return cls([Policy.load(os.path.join(folder, name), device) for name in relay["networks"]], relay["cuts"])
+
+    def turn(self, board: np.ndarray) -> int:
+        """Which network plays a raw 4×4 board, counted from 0."""
+        return int(np.searchsorted(self.cuts, np.sum(board), side="right"))
+
+    def move_scores(self, board: np.ndarray, depth: int = 0) -> dict[int, float]:
+        """For each possible move: its points plus the points expected after it."""
+        if depth:
+            raise ValueError("the relay plays without lookahead (depth 0)")
+        policy = self.policies[self.turn(board)]
+        return {a: score / policy.cfg.reward_scale for a, score in policy.move_scores(board).items()}
+
+    def select_action(self, board: np.ndarray, depth: int = 0) -> int:
+        """Best move for one raw 4×4 board, or -1 if no move is legal."""
+        scores = self.move_scores(board, depth)
+        return max(scores, key=scores.get) if scores else -1
+
+    def best_moves(self, boards_log2: np.ndarray) -> np.ndarray:
+        """select_action for (N, 4, 4) log2 boards that all have a legal move → (N,)."""
+        tiles = np.where(boards_log2 > 0, 1 << boards_log2.astype(np.int64), 0)
+        turns = np.searchsorted(self.cuts, tiles.sum(axis=(1, 2)), side="right")
+        moves = np.zeros(len(boards_log2), np.int64)
+        for i in np.unique(turns):
+            moves[turns == i] = self.policies[i].best_moves(boards_log2[turns == i])
+        return moves
+
+    def explain(self, board: np.ndarray) -> dict:
+        """Which network is playing, counted from 1."""
+        return {"network": self.turn(board) + 1, "networks": len(self.policies)}
+
+
+def load_policy(path: str, device: str = "cpu", **overrides) -> Policy | RelayPolicy:
+    """A single checkpoint, or a folder with a relay."""
+    if not os.path.isdir(path):
+        return Policy.load(path, device, **overrides)
+    if overrides:
+        raise ValueError("a relay has no move rules to change")
+    return RelayPolicy.load(path, device)
