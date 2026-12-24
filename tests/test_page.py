@@ -48,7 +48,7 @@ class Page(HTMLParser):
         assert name == tag, f"</{tag}> on line {self.getpos()[0]} closes <{name}> from line {line}"
 
 
-OWNER = {"name": "Ada <Example>", "email": "ada@example.com", "code_url": "https://example.com/code", "cv_url": "/static/cv.pdf"}
+OWNER = {"name": "Ada <Example>", "email": "ada@example.com", "github_url": "https://example.com/ada", "cv_url": "/static/cv.pdf"}
 
 
 def get(path):
