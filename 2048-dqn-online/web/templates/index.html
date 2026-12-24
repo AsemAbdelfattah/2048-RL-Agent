@@ -27,7 +27,7 @@
     <a href="#results">Results</a>
     <a href="#how-it-works">How it works</a>
     <a href="#limits">Limits</a>
-    {% if site.code_url %}<a href="{{ site.code_url }}">Code</a>{% endif %}
+    {% if site.github_url %}<a href="{{ site.github_url }}">GitHub</a>{% endif %}
     {% if site.email or site.cv_url %}<a href="#contact">Contact</a>{% endif %}
   </nav>
 </header>
@@ -412,11 +412,11 @@
 </section>
 </main>
 
-{% if site.name or site.email or site.code_url or site.cv_url %}
+{% if site.name or site.email or site.github_url or site.cv_url %}
 <footer class="site-footer" id="contact">
   <p>{% if site.name %}Built by {{ site.name }}{% endif %}</p>
   {% if site.email %}<a href="mailto:{{ site.email }}">{{ site.email }}</a>{% endif %}
-  {% if site.code_url %}<a href="{{ site.code_url }}">Code</a>{% endif %}
+  {% if site.github_url %}<a href="{{ site.github_url }}">GitHub</a>{% endif %}
   {% if site.cv_url %}<a href="{{ site.cv_url }}">CV</a>{% endif %}
 </footer>
 {% else %}

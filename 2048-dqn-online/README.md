@@ -371,7 +371,7 @@ It is one page, `web/templates/index.html`:
 
 The old addresses `/play` and `/how-it-works` lead to their sections.
 
-Your name, email address and links to the code and your CV go in `web/data/site.json`. They appear in the header and footer; anything left blank is hidden. The chart of the seven networks is drawn from `relay` in `web/data/training_history.json`. The same file keeps the record of the ten versions from March, which the page leaves out.
+Your name, email address and links to your GitHub page and CV go in `web/data/site.json`. They appear in the header and footer; anything left blank is hidden. The chart of the seven networks is drawn from `relay` in `web/data/training_history.json`. The same file keeps the record of the ten versions from March, which the page leaves out.
 
 API: `POST /api/move {"board": 4×4}` (the move, the points expected from each option, and which network is playing; for a single network such as version 10, the predicted distribution of each option instead), `POST /api/game/new`, `POST /api/game/move {"session_id", "human_action": 0–3}`, `POST /api/game/ai-move {"session_id"}`, `GET /api/replays`, `GET /api/replays/<file>`, `GET /api/training-history`, `GET /healthz`. Actions are 0 = up, 1 = right, 2 = down, 3 = left.
 
