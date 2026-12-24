@@ -2,25 +2,29 @@
 
 A deep reinforcement learning agent for 2048, plus a web app that shows how it chooses its moves, lets you play against it from the same starting board, and explains how it learned.
 
-The agent learns the value of **afterstates** (the board after a move, before the random tile appears) with a small CNN, using Double DQN, n-step returns, prioritized replay, distributional (QR-DQN) outputs and NoisyNets exploration. It also gets human help: a potential function that favours the "biggest tile in the top-right corner" strategy, and two hand-written move rules (avoid DOWN; favour UP and RIGHT).
+The agent is a [relay](#relay) of seven neural networks that take turns, each playing its own stretch of the game. It averages about 377,000 points and makes the 32768 tile in about 30% of its games, without looking ahead. That is one training run; a smaller relay, trained three times, averages 330,000 points, and its runs [differ a lot](#three-runs-of-a-smaller-relay). It learned only from the game's points, without any advice on how to play.
 
-There is also a [hint-free version](#hint-free-version) without any of that help. It learns how big the sum of all tiles will get before the game ends. It has not had a full training run yet.
+It grew out of ten earlier versions from March 2026. The last of them, [version 10](#how-version-10-works), is still here as `checkpoint/model.pt`: one small network trained with DQN, prioritized replay and NoisyNets, helped by a bonus for keeping the biggest tile in the corner and by two hand-written move rules. A [hint-free version](#hint-free-version) without rewards came in between. It has not had a full training run.
 
 ## Results
 
-Measured with `evaluate.py` on seeded games with exploration noise off. The deployed network is `checkpoint/model.pt` (the final v10 weights).
+The relay's results, with the comparison to published networks, are [in its own section](#relay). `python evaluate.py checkpoint/relay` plays new games with the networks the web app uses. 300 games with that player averaged 362,609 ± 10,049, with 32768 in 28.7%, in line with the longer tests there.
+
+### Version 10
+
+Measured with `evaluate.py` on seeded games with exploration noise off, using `checkpoint/model.pt`.
 
 | Move selection | Games | Mean score | Median | Reaches 2048 | Reaches 4096 |
 |---|---|---|---|---|---|
 | Network + move rules (depth 0) | 500 | 18,646 ± 509 | 16,126 | 37% | 2% |
 | Network only, no move rules | 500 | 8,491 ± 206 | 7,116 | 2% | 0% |
-| Network + rules + one-ply lookahead (depth 1, used by the web app) | 120 | 30,847 ± 1,455 | 32,530 | 70% | 16% |
+| Network + rules + one-ply lookahead (depth 1) | 120 | 30,847 ± 1,455 | 32,530 | 70% | 16% |
 
 On the same 120 seeds, lookahead beat depth 0 by 12,545 ± 1,778 points per game and won 74% of the games. It costs about 3 ms per move on one M1 Pro CPU core.
 
 Training-time numbers (like the old "avg ~17,000, 2048 in 28% of games") include exploration noise and are not comparable to these.
 
-The training code has since been corrected (see [What changed](#what-changed-in-v2)); the deployed weights predate that fix and are served with the matching legacy settings. A full-length run with the corrected code has not been done yet. In a short A/B (same seed, 500 episodes each, then 300 evaluation games), the corrected code scored 6,327 ± 231 and the original 6,278 ± 227, a paired difference of 50 ± 328: a tie at that length. The corrected code trains about 6% slower (285 vs 303 environment steps per second on an M1 Pro).
+The training code has since been corrected (see [What changed](#what-changed-in-v2)); the version 10 weights predate that fix and are played with the matching legacy settings. A full-length run with the corrected code has not been done yet. In a short A/B (same seed, 500 episodes each, then 300 evaluation games), the corrected code scored 6,327 ± 231 and the original 6,278 ± 227, a paired difference of 50 ± 328: a tie at that length. The corrected code trains about 6% slower (285 vs 303 environment steps per second on an M1 Pro).
 
 ## Quick start
 
@@ -33,11 +37,15 @@ python web/app.py                                   # web app on http://localhos
 ```
 
 ```bash
-python evaluate.py checkpoint/model.pt --games 200 --depth 1
+python evaluate.py checkpoint/relay --games 100     # test the relay on new games
 ```
 
 ```bash
-python play.py --depth 1                            # watch it in the terminal
+python evaluate.py checkpoint/model.pt --games 200 --depth 1   # test version 10 with lookahead
+```
+
+```bash
+python play.py                                      # watch the relay in the terminal
 ```
 
 ```bash
@@ -68,7 +76,7 @@ gpu_game.py      tensor engine: 65,536-entry row lookup tables, used by policy.p
 rewards.py       move rewards, corner-strategy potential Φ, move-rule prior
 model.py         afterstate value CNN, NoisyLinear, one-hot encoding
 board_total.py   hint-free version: how big the sum of all tiles will get, its targets and loss
-policy.py        greedy move selection (depth 0 / 1-ply lookahead) used by eval, replays, web
+policy.py        greedy move selection for one network (depth 0 / 1-ply lookahead) or the relay, used by eval, replays, web
 agent.py         replay buffer, n-step targets, TD update, checkpoints
 mlx_learner.py   the hint-free version's update on Apple's GPU (optional, 2.4× faster)
 published.py     the setup of Matsuzaki (2021) as a baseline, and the changes of "small" and "attention"
@@ -80,12 +88,12 @@ play.py          terminal viewer
 replay.py        record replays for the web viewer
 plot.py          training curves + per-checkpoint evaluation
 web/             Flask app: app.py, inference.py, game_session.py, static/, templates/
-checkpoint/      model.pt — the deployed weights
+checkpoint/      relay/ — the seven networks of the web app; model.pt — version 10
 tests/           pytest suite
 runs/            training runs (git-ignored; holds the historical v1–v10 runs)
 ```
 
-## How it works
+## How version 10 works
 
 **Board encoding.** Each cell becomes a one-hot vector over 16 channels (empty, 2, 4, …, 32768), giving a (16, 4, 4) input.
 
@@ -230,11 +238,15 @@ Averages over new games from the opening, without lookahead:
 |---|---|---|---|---|---|---|
 | One network (full-width, above) | 2.9M | 97M | 1,500 | 247,632 ± 2,608 | 60% | 0% |
 | The same network with more practice | 2.9M | 357M | 2,000 | 300,792 ± 2,261 | 78% | 0.05% |
-| Relay of six, first round | 10.9M | 417M | 2,000 | 337,038 ± 3,804 | 72% | 22.8% |
+| Relay of four, average of three training runs | 5.1M | 357M | 6,000 | 330,113 ± 15,028 | 75% | 17.3% |
+| Relay of six, first round | 10.9M | 387M | 2,000 | 337,038 ± 3,804 | 72% | 22.8% |
 | Relay of six, second round | 10.9M | 587M | 2,000 | 371,328 ± 3,801 | 79% | 29.5% |
 | **Relay of seven** | 13.8M | 617M | 2,000 | **377,299 ± 3,731** | 80% | **30.0%** |
 | [Wang and Matsuzaki, 2026](https://doi.org/10.1109/TG.2025.3606517) | 2.93M | 2,250M | 300 | 337,168 | 74% | 19.7% |
 | [Wang, 2025](https://doi.org/10.32149/0002000372) | 2.93M | up to 4,750M | 300 | 364,083 | 78% | 23.3% |
+| [Guei, Chen and Wu, 2021](https://arxiv.org/abs/2111.11090): three stages of lookup tables | about 400M | over 200M games | 1,000,000 | 412,492 ± 3,666 | 85% | 33.6% |
+
+The last row is the closest published player to the relay. It also gives each stage of the game its own values and picks its moves without lookahead ("1-ply" in the paper, Table VIII), but it stores the values in lookup tables, and its stages were trained from the first to the last, starting at the first 16384 and at 16384 with 8192. It scores 35,000 points more than the relay, with about 30 times the weights. So the relay is not the best 2048 player without lookahead; the comparison with Wang is the one between neural networks. The paper gives 268.4M weights for two stages, and the figure for three is worked out from that. Its ± is a 95% interval over five trained networks.
 
 The second row checks how much of this is only practice. The relay of the second round had 490M moves on top of the first row, two thirds of them with half-size networks. The single network got about the same computing time, 260M more full-size moves. It gained 53,000 points and makes 16384 as often as that relay, but almost never 32768, and stays 70,000 points behind. So practice alone does not explain the relay's lead. How much of it comes from having more weights was not measured.
 
@@ -242,18 +254,40 @@ A separate checker with its own copy of the rules played the relays again on oth
 
 What to keep in mind:
 
-- **One run.** The relay was trained once. How much a second one would differ is not known, and single networks differ a lot from run to run (see above). ± is the error from the number of games only. The papers' numbers are the best of many checkpoints, each averaged over four runs with 75 games per run. Those runs differ a lot: by a standard deviation of 35,718 around the 364,083. So the relay's lead over that number is smaller than what separates one run from another.
+- **One run.** The relay of seven was trained once. The three runs of the smaller relay below differ by up to 51,000 points, so a second run of the seven could end far from 377,299. ± is the error from the number of games only, except for the relay of four, where it is the standard error over the three runs. The papers' numbers are the best of many checkpoints, each averaged over four runs with 75 games per run. Those runs differ a lot: by a standard deviation of 35,718 around the 364,083. So the relay's lead over that number is smaller than what separates one run from another.
 - **More weights, fewer moves.** Only one network plays at a time, but together they have almost five times the weights of the published network.
 - **Not counted:** games played to collect starting boards or to test, and 150 million moves of experiments that were dropped.
-- The networks were trained with test scripts that take the same steps as `stretches.py`; playing the seven with `stretches.py` gave 384,734 ± 7,296 over 500 other games, with 32768 in 31.6%. The trained networks are not in this repository.
+- The networks were trained with test scripts that take the same steps as `stretches.py`; playing the seven with `stretches.py` gave 384,734 ± 7,296 over 500 other games, with 32768 in 31.6%. The trained networks are in `checkpoint/relay` (55 MB), without the optimizer's memory. Over 201,113 boards from real games, the web app's player chose the same move as the tested one on all but 22, where the two moves were worth the same to within 0.1 points.
 
-Networks for separate stages, starting boards from the agent's own games ([Yeh et al., 2016](https://arxiv.org/abs/1606.07374); [Jaśkowski, 2016](https://arxiv.org/abs/1604.05085)) and exact averages over the next tile (Wang and Matsuzaki) are earlier work. Kaneko and Yamashita [solved the 4×3 board exactly](https://arxiv.org/abs/2510.04580) by going backwards through the same clock, without learning. To our knowledge, this is the first 2048 learner that trains its stages from last to first, each one learning at its end from the frozen network of the next.
+### Three runs of a smaller relay
+
+To see how much a relay depends on chance, a smaller one was trained from scratch with three seeds: a full-size network up to a total of 24,832, then half-size networks from 24,832, 28,928 and 33,024. Together they have 5,092,996 weights. Every seed got the same 357 million moves in the same order, as many as the single network with more practice. The recipe was fixed before the first seed began, and no step was repeated because of its score.
+
+| Seed | Average of 2,000 games | 16384 | 32768 | Separate checker, 304 games |
+|---|---|---|---|---|
+| 11 | 353,466 ± 3,595 | 76.5% | 26.6% | 349,749 ± 9,386 |
+| 12 | 334,823 ± 3,413 | 74.6% | 21.4% | 324,922 ± 8,875 |
+| 13 | 302,050 ± 2,563 | 73.9% | 3.9% | 301,585 ± 7,263 |
+| **Average** | **330,113 ± 15,028** | 75.0% | 17.3% | 325,419 |
+
+- **Not above the published network.** The average is 7,000 points below the 337,168 of Wang and Matsuzaki, less than its standard error, with a sixth of their moves and 1.7 times their weights.
+- **Against the single network** with equal practice (300,792, one run) the average is 29,000 points higher, about two standard errors, and the third seed is only level with it. All three make 32768 far more often: 78 times or more in 2,000 games, against once.
+- **Why the third seed fell behind.** The network for the stretch from 24,832 on is trained from scratch and learns rather suddenly to get past a total of 33,024. That came after about 24 million moves with seed 11 and 29 million with seed 12. With seed 13 only 2% of its games got through when its 45 million moves were used up, against 31% and 28%, and the networks trained after it built on that. The relay of six gave this part of the game 120 million moves. Whether more practice there would have saved the third seed was not tested.
+
+A game can be lost on the very move that crosses a cut. The three runs left such boards out of the practice; `stretches.py train` stops with an error when it is given one.
+
+### Earlier work and use
+
+Networks for separate stages, starting boards from the agent's own games ([Yeh et al., 2016](https://arxiv.org/abs/1606.07374); [Jaśkowski, 2016](https://arxiv.org/abs/1604.05085)) and exact averages over the next tile (Wang and Matsuzaki) are earlier work. Kaneko and Yamashita [solved the 4×3 board exactly](https://arxiv.org/abs/2510.04580) by going backwards through the same clock, without learning. A [student project](https://github.com/ErinP123/MultiStageTD2048) trained two stages of lookup tables from last to first, with the later one frozen. To our knowledge, these are the first neural networks for 2048 trained in that order, each one learning at its end from the frozen network of the next.
 
 ```bash
 python stretches.py collect --networks A.pt --cuts --at 24832 --games 2000 --out late.npz
 python stretches.py train --run-dir runs/late --starts late.npz --end 33024 --moves 60000000
 python stretches.py play --networks A.pt runs/late/stretch.pt --cuts 24832 --games 1000
+python stretches.py export --networks A.pt runs/late/stretch.pt --cuts 24832 --out checkpoint/relay
 ```
+
+`export` writes the folder that the web app, `evaluate.py` and `play.py` read.
 
 The code is checked in `tests/test_stretches.py`.
 
@@ -281,7 +315,7 @@ These fixes came out of a review of v1–v10:
 - **LR schedule spans the run.** `lr_total_steps` is 1.5M (the length of the v10 run), not 250K.
 - **Evaluation.** `evaluate.py`, plus noise-free evaluation at every checkpoint during training.
 - **Runs are reproducible.** Each run directory stores `config.json`; each checkpoint stores the full config; game seeds are fixed; `wandb` is optional (`--wandb`).
-- **Lookahead in the web app**, sharing one implementation (`policy.py`) with evaluation.
+- **Lookahead** (`--depth 1`), with one implementation (`policy.py`) for evaluation and the web app.
 - **Web hardening.** Input validation (JSON 400s instead of 500s), sessions that expire after 30 idle minutes and are capped at 500, a production server (waitress), `weights_only=True` checkpoint loading, swipe controls.
 - **Removed:** unused D4 symmetry augmentation (it also conflicted with the corner strategy), the Dueling Q-network path, the old `serve.py`/`viewer.html` viewer (use `web/app.py --checkpoint … --replays …`), and the duplicate copy of the code under `2048 Local Training/`.
 - **Replays:** training no longer records its five best games; it keeps one replay every `replay_freq` games, and `replay.py` records more from any checkpoint.
@@ -303,7 +337,7 @@ Runs live in `runs/2048 DQN Agent v*/`. Training columns cover the last 500 trai
 | v7 | 7,162 | 12,229 | 54,828 | 57% | 13% | 12,092 ± 340 | Afterstate V-network, NoisyNets and QR-DQN, all new in this version |
 | v8 | 3,085 | — | — | — | — | 14,129 ± 616 | no stats saved |
 | v9 | 3,867 | — | — | — | — | 16,513 ± 633 | no stats saved |
-| v10 | 12,500 | 21,090 | 72,228 | 79% | 48% | 18,646 ± 509 | tuned; deployed |
+| v10 | 12,500 | 21,090 | 72,228 | 79% | 48% | 18,646 ± 509 | tuned; `checkpoint/model.pt` |
 
 The configs of v1–v9 were not saved, so these runs cannot be reproduced exactly.
 
@@ -327,17 +361,19 @@ Everything is in `config.py`. The settings most worth experimenting with:
 
 ## Web app
 
-`python web/app.py` serves with waitress (falls back to Flask's server if waitress is missing; `--dev` forces it, reloads on changes and only accepts connections from this computer). Options: `--checkpoint`, `--replays`, `--depth 0|1`, `--port`. The same settings can come from `CHECKPOINT_PATH`, `REPLAY_DIR`, `AI_DEPTH` and `PORT`. It also runs under gunicorn (`cd web && gunicorn app:app --preload`), which is how the Replit deployment starts it.
+`python web/app.py` serves with waitress (falls back to Flask's server if waitress is missing; `--dev` forces it, reloads on changes and only accepts connections from this computer). It plays with the relay in `checkpoint/relay`, without lookahead; `--checkpoint checkpoint/model.pt --depth 1` brings back version 10. Other options: `--replays`, `--port`. The same settings can come from `CHECKPOINT_PATH`, `REPLAY_DIR`, `AI_DEPTH` and `PORT`. It also runs under gunicorn (`cd web && gunicorn app:app --preload`), which is how the Replit deployment starts it.
 
-It has three pages:
+It is one page, `web/templates/index.html`:
 
-- `/` tells the story. The board at the top plays a recorded stretch of a real game, up to its first 2048 tile, then carries on live with moves from the server. The four small boards show each option and its score.
-- `/play` is a game against the AI, one move each.
-- `/how-it-works` is the long explanation.
+- The board at the top plays a recorded stretch of a real game, up to its 32768 tile, then carries on live with moves from the server. The four small boards show each option and how many fewer points it is expected to bring.
+- Below it is a game against the AI, one move each. The arrow keys and swipes play only after Start is pressed, and go back to scrolling the page on Esc or once the boards are out of sight.
+- The rest is the relay, its results, how the networks learn and the limits. Longer explanations open where they belong.
 
-Your name, email address and links to the code and your CV go in `web/data/site.json`. They appear in the header and footer; anything left blank is hidden. The weekend chart is drawn from `timeline` in `web/data/training_history.json`.
+The old addresses `/play` and `/how-it-works` lead to their sections.
 
-API: `POST /api/move {"board": 4×4}` (the move, the score of each option the move rules allow, and the predicted distribution for each), `POST /api/game/new`, `POST /api/game/move {"session_id", "human_action": 0–3}`, `POST /api/game/ai-move {"session_id"}`, `GET /api/replays`, `GET /api/replays/<file>`, `GET /api/training-history`, `GET /healthz`. Actions are 0 = up, 1 = right, 2 = down, 3 = left.
+Your name, email address and links to the code and your CV go in `web/data/site.json`. They appear in the header and footer; anything left blank is hidden. The chart of the seven networks is drawn from `relay` in `web/data/training_history.json`. The same file keeps the record of the ten versions from March, which the page leaves out.
+
+API: `POST /api/move {"board": 4×4}` (the move, the points expected from each option, and which network is playing; for a single network such as version 10, the predicted distribution of each option instead), `POST /api/game/new`, `POST /api/game/move {"session_id", "human_action": 0–3}`, `POST /api/game/ai-move {"session_id"}`, `GET /api/replays`, `GET /api/replays/<file>`, `GET /api/training-history`, `GET /healthz`. Actions are 0 = up, 1 = right, 2 = down, 3 = left.
 
 ## Requirements
 

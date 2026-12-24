@@ -2,8 +2,7 @@
 Flask server for the 2048 agent web app.
 
 Run:  python web/app.py                         # production server (waitress), port 5000
-      python web/app.py --port 3000 --depth 0   # faster, weaker AI (no lookahead)
-      python web/app.py --checkpoint runs/v11/checkpoints/dqn_final.pt --replays runs/v11/replays
+      python web/app.py --checkpoint checkpoint/model.pt --depth 1   # version 10 with one move of lookahead
       python web/app.py --dev                   # Flask debug server with auto-reload, this computer only
 
 Environment variables (used when imported by another WSGI server):
@@ -16,7 +15,7 @@ import os
 import sys
 
 import numpy as np
-from flask import Flask, jsonify, render_template, request, send_from_directory
+from flask import Flask, jsonify, redirect, render_template, request, send_from_directory, url_for
 from werkzeug.exceptions import BadRequest, HTTPException, NotFound, ServiceUnavailable
 
 WEB_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -32,11 +31,11 @@ app = Flask(__name__, static_folder="static", template_folder="templates")
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024  # requests are a 4×4 board at most
 
 SETTINGS = {
-    "checkpoint": os.environ.get("CHECKPOINT_PATH", os.path.join(ROOT_DIR, "checkpoint", "model.pt")),
+    "checkpoint": os.environ.get("CHECKPOINT_PATH", os.path.join(ROOT_DIR, "checkpoint", "relay")),
     "replay_dir": os.environ.get("REPLAY_DIR", os.path.join(WEB_DIR, "data", "replays")),
     "history_path": os.path.join(WEB_DIR, "data", "training_history.json"),
     "site_path": os.path.join(WEB_DIR, "data", "site.json"),
-    "depth": int(os.environ.get("AI_DEPTH", "1")),
+    "depth": int(os.environ.get("AI_DEPTH", "0")),
 }
 
 _agent: InferenceAgent | None = None
@@ -51,7 +50,7 @@ def get_agent() -> InferenceAgent | None:
     global _agent, _agent_error
     if _agent is None and _agent_error is None:
         path = SETTINGS["checkpoint"]
-        if not os.path.isfile(path):
+        if not os.path.exists(path):
             _agent_error = f"Checkpoint not found: {path}"
         else:
             try:
@@ -127,23 +126,20 @@ def load_json(path: str) -> dict:
 
 @app.context_processor
 def site_details():
-    """Your name and links, from data/site.json. The pages leave out the blank ones."""
+    """Your name and links, from data/site.json. The page leaves out the blank ones."""
     return {"site": load_json(SETTINGS["site_path"])}
 
 
 @app.route("/")
 def index():
-    return render_template("index.html", timeline=load_json(SETTINGS["history_path"])["timeline"])
+    return render_template("index.html", relay=load_json(SETTINGS["history_path"])["relay"])
 
 
 @app.route("/play")
-def play():
-    return render_template("play.html")
-
-
 @app.route("/how-it-works")
-def how_it_works():
-    return render_template("how-it-works.html")
+def old_page():
+    """These used to be pages of their own. Now they are sections of the one page."""
+    return redirect(url_for("index", _anchor=request.path.strip("/")), code=301)
 
 
 @app.route("/api/replays")
@@ -222,10 +218,10 @@ def main():
     parser = argparse.ArgumentParser(description="2048 agent web app")
     parser.add_argument("--host", help="default: 0.0.0.0, or 127.0.0.1 with --dev")
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", 5000)))
-    parser.add_argument("--checkpoint", default=SETTINGS["checkpoint"])
+    parser.add_argument("--checkpoint", default=SETTINGS["checkpoint"], help="a folder with a relay (default), or a single .pt file")
     parser.add_argument("--replays", default=SETTINGS["replay_dir"], help="replay JSON directory")
     parser.add_argument("--depth", type=int, choices=(0, 1), default=SETTINGS["depth"],
-                        help="AI lookahead: 0 = network only, 1 = one ply over tile spawns (default)")
+                        help="AI lookahead: 0 = none (default), 1 = one ply over tile spawns, single networks only")
     parser.add_argument("--threads", type=int, default=8, help="waitress worker threads")
     parser.add_argument("--dev", action="store_true", default=os.environ.get("FLASK_DEBUG") == "1",
                         help="use Flask's debug server (also with FLASK_DEBUG=1)")

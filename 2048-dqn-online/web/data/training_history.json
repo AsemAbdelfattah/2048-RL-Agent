@@ -73,7 +73,7 @@
     {
       "version": 10,
       "name": "Fully Tuned",
-      "description": "Final version with optimized hyperparameters, cosine LR schedule, and refined reward shaping.",
+      "description": "The last version of the weekend, with tuned settings, a cosine learning-rate schedule and refined reward shaping.",
       "avg_score": 18646,
       "best_score": 60624,
       "max_tile": 4096,
@@ -182,6 +182,39 @@
         "hours": 10.5,
         "avg_score": 18646,
         "judges": "boards"
+      }
+    ]
+  },
+  "relay": {
+    "end": 49152,
+    "stretches": [
+      {
+        "start": 0,
+        "reached": 1.0
+      },
+      {
+        "start": 4224,
+        "reached": 0.9885
+      },
+      {
+        "start": 8448,
+        "reached": 0.9465
+      },
+      {
+        "start": 16640,
+        "reached": 0.8035
+      },
+      {
+        "start": 24832,
+        "reached": 0.6795
+      },
+      {
+        "start": 28928,
+        "reached": 0.599
+      },
+      {
+        "start": 33024,
+        "reached": 0.3
       }
     ]
   }

@@ -36,7 +36,9 @@ that can come, like all targets with full_width (see published.py).
     python stretches.py collect --networks A.pt --cuts --at 24832 --games 2000 --out late.npz
     python stretches.py train --run-dir runs/late --starts late.npz --end 33024 --moves 60000000
     python stretches.py play --networks A.pt runs/late/stretch.pt --cuts 24832 --games 1000
+    python stretches.py export --networks A.pt runs/late/stretch.pt --cuts 24832 --out checkpoint/relay
 
+export keeps only what playing needs, for the web app and evaluate.py (policy.RelayPolicy).
 Later stretches can only be collected once a network gets that far, so the first pass goes
 forwards (train without --later); the passes after it go backwards, with --later.
 """
@@ -52,6 +54,7 @@ from numba import njit
 
 from config import PRESETS, Config
 from fast_game import CELL, U, FastGame2048, _new_games, expand, next_boards, reseed, unpack
+from policy import RelayPolicy
 from published import PublishedAgent
 
 LIMIT = 64000        # a packed board cannot hold a 65536, so every game stops at this total
@@ -135,6 +138,18 @@ def play_on(relay: Relay, starts: np.ndarray, stop_at: int = LIMIT, seed: int = 
             idle = actions < 0
             game.boards[idle], game.scores[idle] = boards[idle], scores[idle]
     return last, points, there
+
+
+def export(paths: list[str], cuts: list[int], folder: str):
+    """Write the networks as they are tested, without the optimizer's memory, for policy.RelayPolicy."""
+    out = Path(folder)
+    out.mkdir(parents=True, exist_ok=True)
+    names = [f"{i}.pt" for i in range(1, len(paths) + 1)]
+    for path, name in zip(paths, names):
+        saved = torch.load(path, map_location="cpu", weights_only=True)   # online_net is the average of the weights
+        torch.save({"online_net": saved["online_net"], "config": saved["config"]}, out / name)
+    (out / "relay.json").write_text(json.dumps({"networks": names, "cuts": list(cuts)}, indent=2) + "\n")
+    RelayPolicy.load(folder)   # fails here, not on the site, if the cuts don't fit
 
 
 def openings(count: int, seed: int) -> np.ndarray:
@@ -263,14 +278,16 @@ def train(cfg: Config, run_dir: str, starts: np.ndarray | None, end: int, later:
 def main():
     parser = argparse.ArgumentParser(description="Train and play a relay of networks, one for each stretch of the game")
     jobs = parser.add_subparsers(dest="job", required=True)
-    collect, learn, play = (jobs.add_parser(name) for name in ("collect", "train", "play"))
-    for job in (collect, play):
+    collect, learn, play, give = (jobs.add_parser(name) for name in ("collect", "train", "play", "export"))
+    for job in (collect, play, give):
         job.add_argument("--networks", nargs="+", required=True, help="checkpoints, in the order of their stretches")
         job.add_argument("--cuts", nargs="*", type=int, default=[], help="board totals at which the next network takes over")
+    for job in (collect, play):
         job.add_argument("--games", type=int, default=1000)
         job.add_argument("--seed", type=int, default=0)
     collect.add_argument("--at", type=int, required=True, help="board total at which to keep the board of every game")
     collect.add_argument("--out", required=True)
+    give.add_argument("--out", required=True, help="folder to write")
     learn.add_argument("--run-dir", required=True)
     learn.add_argument("--starts", help="boards from collect; leave out for the opening")
     learn.add_argument("--end", type=int, default=LIMIT)
@@ -288,6 +305,9 @@ def main():
         cfg.lr_total_steps = max(1, args.moves // cfg.batch_size)
         starts = np.load(args.starts)["boards"] if args.starts else None
         train(cfg, args.run_dir, starts, args.end, args.later, args.begin)
+        return
+    if args.job == "export":
+        export(args.networks, args.cuts, args.out)
         return
     relay = Relay([frozen(path) for path in args.networks], args.cuts)
     last, points, there = play_on(relay, openings(args.games, args.seed), args.at if args.job == "collect" else LIMIT, args.seed)
