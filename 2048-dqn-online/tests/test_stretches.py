@@ -16,6 +16,7 @@ import stretches
 from config import PRESETS, Config
 from fast_game import FastGame2048, expand, next_boards, one_view, unpack
 from model import encode_boards_gpu_log2
+from policy import RelayPolicy
 from published import PublishedAgent
 from stretches import LIMIT, Relay, StretchAgent, StretchGames, board_totals, frozen, openings, play_on
 
@@ -235,3 +236,18 @@ def test_a_finished_network_plays_with_its_average_weights(tmp_path, device):
     boards, done = some_boards(100), frozen(str(tmp_path / "stretch.pt"), device)
     np.testing.assert_allclose(done.learner.values(unpack(one_view(boards))), value(agent, boards), atol=2e-3)
     np.testing.assert_array_equal(done.best_moves(unpack(boards)), agent.best_moves(unpack(boards)))
+
+
+def test_exported_relay_plays_like_the_relay(tmp_path):
+    paths = []
+    for seed in range(3):
+        paths.append(str(tmp_path / f"trained{seed}.pt"))
+        make(PublishedAgent, seed=seed).save(paths[-1])
+    cuts = [100, 400]
+    stretches.export(paths, cuts, str(tmp_path / "relay"))
+    site = RelayPolicy.load(str(tmp_path / "relay"))
+    boards = some_boards()
+    boards = boards[(expand(boards)[0] != boards[:, None]).any(axis=1)]
+    assert set(np.searchsorted(cuts, board_totals(boards), side="right")) == {0, 1, 2}
+    np.testing.assert_array_equal(site.best_moves(unpack(boards)), Relay([frozen(p, "cpu") for p in paths], cuts).best_moves(boards))
+    assert "adam_m" not in torch.load(tmp_path / "relay" / "1.pt", weights_only=True)

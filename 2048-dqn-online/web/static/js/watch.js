@@ -1,42 +1,49 @@
 // ═══════════════════════════════════════════════════════════════
-// MAIN PAGE — The AI playing, with every move it weighs up
+// THE AI PLAYING, with every move it weighs up
 // Opens on a recorded stretch of a real game, just before it makes
-// 2048, then plays on from there with moves from the server.
+// 32768, then plays on from there with moves from the server.
 // ═══════════════════════════════════════════════════════════════
 
-// [board, move picked, score of each move (0 = ruled out or impossible), possible moves].
-// A board is 16 hex digits, row by row: 0 is empty, 1 is a 2, 2 is a 4 … b is 2048.
+// [board, move picked, points expected from each move (0 = impossible), possible moves, network playing].
+// A board is 16 hex digits, row by row: 0 is empty, 1 is a 2, 2 is a 4 … f is 32768.
 const RECORDED = [
-  ['579a366830010100', 0, [397.7, 394.0, 0, 394.1], [0, 1, 2, 3]],
-  ['579a466801010010', 0, [395.1, 393.4, 0, 394.3], [0, 1, 2, 3]],
-  ['579a466801110001', 0, [397.4, 394.2, 0, 394.6], [0, 1, 2, 3]],
-  ['579a466801120100', 0, [397.6, 392.2, 0, 396.2], [0, 1, 2, 3]],
-  ['579a466802120100', 3, [0, 393.7, 0, 395.3], [1, 2, 3]],
-  ['579a478021201100', 0, [398.2, 391.3, 0, 392.7], [0, 1, 2, 3]],
-  ['589a428020201001', 0, [395.2, 394.0, 0, 392.2], [0, 1, 2, 3]],
-  ['589a428120201100', 0, [395.9, 395.7, 0, 394.4], [0, 1, 2, 3]],
-  ['589a428121211000', 0, [400.3, 397.7, 0, 0], [0, 1, 2]],
-  ['589a428221221000', 1, [398.8, 399.0, 0, 397.0], [0, 1, 2, 3]],
-  ['589a428202130011', 0, [398.8, 397.8, 0, 397.3], [0, 1, 2, 3]],
-  ['589a438200230101', 1, [396.4, 397.2, 0, 395.6], [0, 1, 2, 3]],
-  ['589a438201230002', 3, [0, 0, 0, 394.1], [2, 3]],
-  ['589a438212302001', 0, [397.4, 396.6, 0, 394.3], [0, 1, 2, 3]],
-  ['589a438212312010', 1, [0, 398.2, 0, 395.1], [1, 2, 3]],
-  ['589a438212311021', 0, [400.7, 376.0, 0, 395.5], [0, 1, 2, 3]],
-  ['589a438222321020', 0, [399.6, 399.4, 0, 397.7], [0, 1, 2, 3]],
-  ['589a438322311020', 3, [0, 396.3, 0, 396.4], [1, 2, 3]],
-  ['589a438333101201', 0, [403.2, 397.8, 0, 396.6], [0, 1, 2, 3]],
-  ['589a448332111100', 1, [0, 400.6, 0, 400.6], [1, 2, 3]],
-  ['589a058303221002', 3, [382.2, 397.5, 0, 398.9], [0, 1, 2, 3]],
-  ['589a583033101200', 0, [403.4, 397.3, 0, 398.4], [0, 1, 2, 3]],
-  ['699a333012100010', 1, [399.0, 399.3, 0, 385.1], [0, 1, 2, 3]],
-  ['06aa003411210001', 1, [397.1, 399.9, 0, 382.3], [0, 1, 2, 3]],
-  ['016b003402210001', 1, [397.4, 397.4, 0, 382.2], [0, 1, 2, 3]],
-  ['016b003400311001', 0, [398.0, 397.9, 0, 382.1], [0, 1, 2, 3]],
-  ['116b004410020000', 1, [396.9, 397.4, 0, 381.1], [0, 1, 2, 3]],
-  ['026b000500120010', 0, [396.1, 395.4, 0, 378.7], [0, 1, 2, 3]]
+  ['10216432a987bcde', 3, [1157, 159467, 0, 171259], [0, 1, 3], 6],
+  ['12116432a987bcde', 3, [0, 167541, 0, 174576], [1, 3], 6],
+  ['12216432a987bcde', 1, [0, 175964, 0, 170443], [1, 3], 6],
+  ['11316432a987bcde', 1, [453, 176568, 169782, 168654], [0, 1, 2, 3], 6],
+  ['22316432a987bcde', 1, [465, 174009, 160910, 172753], [0, 1, 2, 3], 6],
+  ['13316432a987bcde', 3, [431, 139486, 160504, 174234], [0, 1, 2, 3], 6],
+  ['14116432a987bcde', 2, [-453, 168742, 177438, 174490], [0, 1, 2, 3], 6],
+  ['11116532a987bcde', 3, [0, 163904, 0, 177968], [1, 3], 6],
+  ['22016532a987bcde', 1, [180, 180667, 0, 179009], [0, 1, 3], 6],
+  ['01316532a987bcde', 2, [-147, 0, 182093, 176064], [0, 2, 3], 6],
+  ['01116542a987bcde', 1, [202, 183051, 0, 182857], [0, 1, 3], 6],
+  ['01126542a987bcde', 2, [226, 183235, 186763, 130458], [0, 1, 2, 3], 6],
+  ['01126543a987bcde', 1, [404, 203132, 0, 122068], [0, 1, 3], 6],
+  ['20226543a987bcde', 1, [-265, 203131, 0, 104460], [0, 1, 3], 6],
+  ['01236543a987bcde', 2, [223, 0, 203154, 1811], [0, 2, 3], 6],
+  ['21206544a987bcde', 1, [1252, 202938, 0, 176317], [0, 1, 3], 6],
+  ['12120655a987bcde', 1, [310, 203006, 196848, 175428], [0, 1, 2, 3], 6],
+  ['12120166a987bcde', 1, [-82, 203140, 201457, 164089], [0, 1, 2, 3], 6],
+  ['12121017a987bcde', 2, [1032, 202305, 202986, 169913], [0, 1, 2, 3], 6],
+  ['00012222a988bcde', 3, [-26, 110922, 0, 202416], [0, 1, 3], 6],
+  ['10003310a990bcde', 3, [1340, 40003, 0, 202013], [0, 1, 3], 6],
+  ['10024100aa00bcde', 3, [-225, 10023, 198715, 201285], [0, 1, 2, 3], 6],
+  ['12004100b001bcde', 3, [3568, 51406, 198784, 198790], [0, 1, 2, 3], 6],
+  ['12004110b100bcde', 2, [4339, 45416, 199052, 198613], [0, 1, 2, 3], 6],
+  ['000112004210ccde', 1, [1309, 194779, 194743, 167804], [0, 1, 2, 3], 6],
+  ['0001101204210dde', 1, [8781, 185882, 175797, 185614], [0, 1, 2, 3], 6],
+  ['00010022242100ee', 3, [154947, 170020, 165576, 170193], [0, 1, 2, 3], 6],
+  ['100030102421f000', 0, [137554, 137285, 137402, 137419], [0, 1, 2, 3], 6],
+  ['141130202100f000', 2, [137385, 137241, 137399, 137057], [0, 1, 2, 3], 6],
+  ['110030002410f121', 0, [137409, 137228, 137283, 137317], [0, 1, 2, 3], 6],
+  ['111134202100f100', 0, [137446, 136600, 137236, 137268], [0, 1, 2, 3], 6],
+  ['111134202200f100', 3, [0, 137003, 137279, 137363], [1, 2, 3], 6],
+  ['221034203000f100', 2, [136917, 135770, 137473, 137342], [0, 1, 2, 3], 6],
+  ['000022004411f120', 3, [136835, 136192, 137419, 137429], [0, 1, 2, 3], 6],
+  ['001030005200f120', 2, [136932, 136273, 137454, 137370], [0, 1, 2, 3], 6]
 ];
-const RECORDED_START = { moves: 942, score: 16248 };
+const RECORDED_START = { moves: 14904, score: 387240 };
 
 const THINK_MS = 650;       // how long the options show before the pick, and the pick before the move
 const FAST_MS = 150;
@@ -62,29 +69,30 @@ function decodeBoard(hex) {
 
 /** The options in the recording, in the shape the server sends them. */
 function recordedOptions(i) {
-  const [, action, scores, legal] = RECORDED[i];
-  return { action, legal, scores: Object.fromEntries(scores.map((s, a) => [a, s]).filter(([, s]) => s)) };
+  const [, action, scores, legal, network] = RECORDED[i];
+  return { action, legal, network, scores: Object.fromEntries(scores.map((s, a) => [a, s]).filter(([, s]) => s)) };
 }
 
 // ── What's on screen ─────────────────────────────────────────
 
 function showStatus(extra = '') {
   const top = maxTile(game.board);
-  const made = top >= 2048 ? ` It made ${top}.` : '';
+  const made = top >= 2048 ? ` Highest tile ${top}.` : '';
+  const turn = game.network && !extra ? ` Network ${game.network} of 7 is playing.` : '';
   document.getElementById('watch-status').textContent =
-    `Move ${formatNumber(game.moves + 1)}, ${formatNumber(game.score)} points.${made}${extra}`;
+    `Move ${formatNumber(game.moves + 1)}. Score ${formatNumber(game.score)}.${turn}${made}${extra}`;
 }
 
 function showOptions(picked) {
   const { action, scores, legal } = game.options;
   optionViews.forEach(({ el, verdict, renderer }, a) => {
     const possible = legal.includes(a);
-    const allowed = a in scores;       // the rules only allow Down when nothing else is possible
+    const allowed = a in scores;       // version 10 may not press Down unless it has to
     const gap = scores[action] - scores[a];
     verdict.textContent = !possible ? 'Not possible'
       : !allowed ? 'Ruled out'
-      : a === action ? (picked ? 'Picked' : 'Best')
-      : gap < 0.05 ? 'Level' : `${gap.toFixed(1)} lower`;
+      : a === action ? (picked ? 'Chosen' : 'Best')
+      : gap < 0.5 ? 'Equal' : `${formatNumber(Math.round(gap))} fewer`;
     el.classList.toggle('out', !allowed);
     el.classList.toggle('picked', picked && a === action);
     renderer.setBoard(moveBoard(game.board, a).board);
@@ -107,6 +115,8 @@ async function think() {
     ? recordedOptions(game.recordedAt)
     : await fetchMove(game.board);
   current.options = options;
+  current.network = options.network;
+  if (current === game) showStatus();
 }
 
 /** Slide the picked move and bring in the next tile. */
@@ -137,7 +147,7 @@ const isOver = () => getLegalActions(game.board).length === 0;
 function finish() {
   setPlaying(false);
   showStatus(' Game over.');
-  announce(`Game over. The AI scored ${formatNumber(game.score)} points. Highest tile: ${maxTile(game.board)}.`);
+  announce(`Game over. The agent scored ${formatNumber(game.score)} points. Highest tile: ${maxTile(game.board)}.`);
 }
 
 async function play() {
@@ -220,7 +230,7 @@ new IntersectionObserver(([entry]) => { onScreen = entry.isIntersecting; })
 
 // ── Start ────────────────────────────────────────────────────
 
-game = { board: decodeBoard(RECORDED[0][0]), ...RECORDED_START, recordedAt: 0, options: recordedOptions(0) };
+game = { board: decodeBoard(RECORDED[0][0]), ...RECORDED_START, recordedAt: 0, options: recordedOptions(0), network: RECORDED[0][4] };
 nowRenderer.setBoard(game.board);
 showStatus();
 showOptions(REDUCED_MOTION.matches);

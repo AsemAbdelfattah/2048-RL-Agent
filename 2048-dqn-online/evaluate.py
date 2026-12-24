@@ -1,7 +1,8 @@
 """
 Noise-free evaluation of a checkpoint on seeded games.
 
-Run:  python evaluate.py checkpoint/model.pt                  # 500 games, depth 0
+Run:  python evaluate.py checkpoint/relay                     # the seven networks of the web app, 500 games
+      python evaluate.py checkpoint/model.pt                  # version 10, depth 0
       python evaluate.py checkpoint/model.pt --depth 1        # with one-ply lookahead
       python evaluate.py checkpoint/model.pt --no-rules       # network only, no DOWN block / UP-RIGHT bias
       python evaluate.py runs/my-run/checkpoints/dqn_final.pt --games 200 --out eval.json
@@ -23,12 +24,12 @@ import numpy as np
 
 from fast_game import FastGame2048, unpack
 from game import Game2048
-from policy import Policy
+from policy import Policy, RelayPolicy, load_policy
 
 TILE_MILESTONES = (512, 1024, 2048, 4096, 8192, 16384, 32768)
 
 
-def play_game(policy: Policy, seed: int, depth: int = 0) -> dict:
+def play_game(policy: Policy | RelayPolicy, seed: int, depth: int = 0) -> dict:
     """Play one full game greedily; returns score, max tile and move count."""
     env = Game2048(rng=np.random.RandomState(seed))
     board = env.reset()
@@ -44,7 +45,7 @@ def play_game(policy: Policy, seed: int, depth: int = 0) -> dict:
     return {"seed": seed, "score": int(env.score), "max_tile": int(board.max()), "moves": moves}
 
 
-def play_games(policy: Policy, games: int, seed: int) -> list[dict]:
+def play_games(policy: Policy | RelayPolicy, games: int, seed: int) -> list[dict]:
     """
     Many full games at once, without lookahead: the same moves as play_game()
     but one network call per move for all games together.
@@ -89,14 +90,14 @@ def summarize(results: list[dict]) -> dict:
 
 # ── Multiprocess runner ──────────────────────────────────────────────
 
-_worker_policy: Policy | None = None
+_worker_policy: Policy | RelayPolicy | None = None
 
 
 def _init_worker(checkpoint: str, overrides: dict):
     global _worker_policy
     import torch
     torch.set_num_threads(1)
-    _worker_policy = Policy.load(checkpoint, device="cpu", **overrides)
+    _worker_policy = load_policy(checkpoint, device="cpu", **overrides)
 
 
 def _worker_play(args):

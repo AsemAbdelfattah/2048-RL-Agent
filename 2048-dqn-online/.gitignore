@@ -12,6 +12,7 @@ runs/
 wandb/
 *.pt
 !checkpoint/model.pt
+!checkpoint/relay/*.pt
 training_curves.png
 eval_*.json
 

@@ -8,7 +8,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "web"))
 
-CHECKPOINT = os.path.join(ROOT, "checkpoint", "model.pt")
+CHECKPOINT = os.path.join(ROOT, "checkpoint", "model.pt")   # version 10
+RELAY = os.path.join(ROOT, "checkpoint", "relay")           # what the web app plays with
 
 
 def random_board(rng: np.random.RandomState, max_log2: int = 11, fill: float = 0.7) -> np.ndarray:

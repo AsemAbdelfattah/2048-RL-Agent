@@ -1,9 +1,9 @@
 """
 Watch a trained DQN agent play 2048 in the terminal.
 
-Run:  python play.py                                   # the deployed checkpoint/model.pt
+Run:  python play.py                                   # the relay of the web app, checkpoint/relay
       python play.py runs/v11/checkpoints/dqn_final.pt  # specific checkpoint
-      python play.py --depth 1 --delay 0.1              # with lookahead, faster playback
+      python play.py checkpoint/model.pt --depth 1      # version 10 with lookahead
 
 The agent plays greedily with exploration noise off.
 Each board state is rendered with ANSI colors in the terminal.
@@ -17,9 +17,9 @@ import time
 import numpy as np
 
 from game import Game2048, ACTION_NAMES
-from policy import Policy
+from policy import load_policy
 
-DEFAULT_CHECKPOINT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "checkpoint", "model.pt")
+DEFAULT_CHECKPOINT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "checkpoint", "relay")
 
 
 # ── ANSI color codes for different tile values ───────────────────
@@ -77,7 +77,7 @@ def play(checkpoint_path: str = DEFAULT_CHECKPOINT, num_games: int = 3,
         print(f"Checkpoint not found: {checkpoint_path}")
         return
     print(f"Loading checkpoint: {checkpoint_path}")
-    policy = Policy.load(checkpoint_path)
+    policy = load_policy(checkpoint_path)
     env = Game2048()
 
     for game_num in range(1, num_games + 1):
@@ -105,7 +105,7 @@ def play(checkpoint_path: str = DEFAULT_CHECKPOINT, num_games: int = 3,
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Watch DQN agent play 2048")
-    parser.add_argument("checkpoint", nargs="?", default=DEFAULT_CHECKPOINT, help="Path to checkpoint .pt file")
+    parser.add_argument("checkpoint", nargs="?", default=DEFAULT_CHECKPOINT, help="a checkpoint .pt file, or a folder with a relay")
     parser.add_argument("--depth", type=int, default=0, choices=(0, 1), help="1 = one-ply lookahead")
     parser.add_argument("--games", type=int, default=3, help="Number of games to play (default: 3)")
     parser.add_argument("--delay", type=float, default=0.3, help="Seconds between moves (default: 0.3)")

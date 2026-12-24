@@ -1,15 +1,22 @@
 // ═══════════════════════════════════════════════════════════════
-// PLAY PAGE — You against the AI
+// YOU AGAINST THE AI
 // Both boards run in the browser. The AI plays one move for each of
 // yours; the server is only asked which move it would pick.
+// The arrow keys and swipes play only between Start and scrolling on.
+// The rest of the time they scroll the page.
 // ═══════════════════════════════════════════════════════════════
 
 const AI_RETRIES = 3;
+
+const vsBoards = document.querySelector('.versus');
+const startButton = document.getElementById('btn-start');
+const resultDialog = document.getElementById('versus-result');
 
 let vsGameId = 0;          // changes with every new game, so late replies are dropped
 let vsHuman, vsAi;         // { board, score, moves, stuck, renderer, overlay, scoreEl }
 let vsAnimLock = false;    // true while the player's tiles are sliding
 let vsAiBusy = false;      // true while the AI is catching up
+let vsActive = false;      // true while the keys and swipes belong to the game
 
 function createVsPlayer(side) {
   return {
@@ -36,6 +43,20 @@ function newVersusGame() {
   showVsScores();
 }
 
+/** Give the arrow keys and swipes to the game, or back to the page. */
+function setVsActive(on) {
+  const over = vsHuman.stuck || vsAi.stuck;
+  vsActive = on && !over;
+  startButton.hidden = on || over;
+  document.getElementById('start-label').textContent = vsHuman.moves ? 'Keep playing' : 'Start';
+  if (vsActive) vsHuman.renderer.container.focus({ preventScroll: true });
+}
+
+function startVersus() {
+  newVersusGame();
+  setVsActive(true);
+}
+
 function showVsScores() {
   vsHuman.scoreEl.textContent = formatNumber(vsHuman.score);
   vsAi.scoreEl.textContent = formatNumber(vsAi.score);
@@ -44,7 +65,7 @@ function showVsScores() {
   const lead = vsHuman.score - vsAi.score;
   const standing = lead === 0 ? 'level' : `${formatNumber(Math.abs(lead))} ${lead > 0 ? 'ahead' : 'behind'}`;
   document.getElementById('vs-status').textContent = moves === 0 ? ''
-    : `${formatNumber(moves)} ${moves === 1 ? 'move' : 'moves'} so far, and you\u2019re ${standing}.`;
+    : `${formatNumber(moves)} ${moves === 1 ? 'move' : 'moves'} so far. You are ${standing}.`;
 }
 
 /** Slide, merge and spawn on one player's board. */
@@ -122,13 +143,14 @@ async function playAiMoves() {
 function showVersusResult() {
   const lead = vsHuman.score - vsAi.score;
   document.getElementById('vs-result-title').textContent =
-    lead > 0 ? 'You win!' : lead < 0 ? 'The AI wins' : 'It\u2019s a tie';
+    lead > 0 ? 'You win' : lead < 0 ? 'The agent wins' : 'A tie';
 
   const loser = vsHuman.stuck ? vsHuman : vsAi;
   document.getElementById('vs-result-reason').textContent =
-    `${loser === vsHuman ? 'You' : 'The AI'} got stuck after ${formatNumber(loser.moves)} moves. The higher score wins.`;
+    `${loser === vsHuman ? 'Your game' : 'The agent\u2019s game'} ended after ${formatNumber(loser.moves)} moves. The higher score wins.`;
   document.getElementById('vs-result-human').textContent = formatNumber(vsHuman.score);
   document.getElementById('vs-result-ai').textContent = formatNumber(vsAi.score);
+  setVsActive(false);
   resultDialog.showModal();
 }
 
@@ -138,13 +160,15 @@ const ARROW_ACTIONS = { ArrowUp: 0, ArrowRight: 1, ArrowDown: 2, ArrowLeft: 3 };
 const SWIPE_MIN_PX = 30;
 
 document.addEventListener('keydown', (e) => {
-  // Leave browser shortcuts and the result dialog alone
-  if (e.ctrlKey || e.metaKey || e.altKey || resultDialog.open) return;
+  // Leave the page's own keys, browser shortcuts and the result dialog alone
+  if (!vsActive || e.ctrlKey || e.metaKey || e.altKey || resultDialog.open) return;
   if (e.key in ARROW_ACTIONS) {
     e.preventDefault();
     versusHumanMove(ARROW_ACTIONS[e.key]);
   } else if (e.key.toLowerCase() === 'n' && !e.repeat) {
-    newVersusGame();
+    startVersus();
+  } else if (e.key === 'Escape') {
+    setVsActive(false);
   }
 });
 
@@ -171,13 +195,26 @@ function initSwipe(board) {
 document.querySelectorAll('.touch-controls button').forEach(button => {
   button.addEventListener('click', () => versusHumanMove(Number(button.dataset.action)));
 });
-document.getElementById('btn-new-game').addEventListener('click', newVersusGame);
-document.getElementById('btn-play-again').addEventListener('click', newVersusGame);
+document.getElementById('btn-new-game').addEventListener('click', startVersus);
+document.getElementById('btn-play-again').addEventListener('click', startVersus);
+startButton.addEventListener('click', () => {
+  setVsActive(true);
+  vsBoards.scrollIntoView({ block: 'nearest' });
+});
+// "Play" links lead straight into the game
+document.querySelectorAll('a[href="#play"]').forEach(link => {
+  link.addEventListener('click', () => setVsActive(true));
+});
+
+// Scrolling past the boards, or tabbing to another part of the page, gives the keys back
+new IntersectionObserver(([entry]) => { if (!entry.isIntersecting) setVsActive(false); }).observe(vsBoards);
+document.addEventListener('focusin', (e) => {
+  if (vsActive && !document.getElementById('play').contains(e.target)) setVsActive(false);
+});
 
 // ── Start ────────────────────────────────────────────────────
 
-const resultDialog = document.getElementById('versus-result');
 vsHuman = createVsPlayer('human');
 vsAi = createVsPlayer('ai');
-initSwipe(document.getElementById('versus-human-board'));
+initSwipe(vsHuman.renderer.container);
 newVersusGame();

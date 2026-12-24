@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 import app as web_app
+from conftest import RELAY
 from game import Game2048
 
 STATIC = Path(web_app.app.static_folder)
@@ -47,7 +48,6 @@ class Page(HTMLParser):
         assert name == tag, f"</{tag}> on line {self.getpos()[0]} closes <{name}> from line {line}"
 
 
-PAGES = ["/", "/play", "/how-it-works"]
 OWNER = {"name": "Ada <Example>", "email": "ada@example.com", "code_url": "https://example.com/code", "cv_url": "/static/cv.pdf"}
 
 
@@ -63,9 +63,8 @@ def owner(request, tmp_path, monkeypatch):
     return request.param
 
 
-@pytest.mark.parametrize("path", PAGES)
-def test_markup_is_balanced_and_references_exist(path, owner):
-    page = Page(get(path))
+def test_markup_is_balanced_and_references_exist(owner):
+    page = Page(get("/"))
     assert len(page.ids) == len(set(page.ids)), "duplicate ids"
     assert page.refs <= set(page.ids), f"missing ids: {page.refs - set(page.ids)}"
     client = web_app.app.test_client()
@@ -80,34 +79,63 @@ def test_owner_details_show_only_when_filled_in(owner):
     assert "Ada <Example>" not in html  # escaped
 
 
-@pytest.mark.parametrize("path", PAGES)
-def test_scripts_only_look_up_ids_the_page_has(path):
-    page = Page(get(path))
+@pytest.mark.parametrize("path", ["/play", "/how-it-works"])
+def test_old_addresses_lead_to_their_section(path):
+    response = web_app.app.test_client().get(path)
+    assert response.status_code == 301 and response.location == f"/#{path[1:]}"
+    assert path[1:] in Page(get("/")).ids
+
+
+def test_scripts_only_look_up_ids_the_page_has():
+    page = Page(get("/"))
     scripts = "".join((STATIC / url.removeprefix("/static/")).read_text() for url in page.assets if url.endswith(".js"))
     wanted = set(re.findall(r"""getElementById\('([\w-]+)'\)""", scripts))
     assert wanted and wanted <= set(page.ids), f"missing ids: {wanted - set(page.ids)}"
 
 
-def test_scores_agree_between_the_chart_and_the_version_details():
+def test_scores_agree_within_the_record_of_the_ten_versions():
     history = web_app.app.test_client().get("/api/training-history").get_json()
-    chart = {run["version"]: run["avg_score"] for run in history["timeline"]["runs"]}
-    assert sorted(chart) == list(range(1, 11))
+    scores = {run["version"]: run["avg_score"] for run in history["timeline"]["runs"]}
+    assert sorted(scores) == list(range(1, 11))
     for version in history["versions"]:
-        assert chart[version["version"]] == version["avg_score"]
+        assert scores[version["version"]] == version["avg_score"]
+
+
+def test_relay_chart_shows_the_networks_that_play():
+    chart = web_app.app.test_client().get("/api/training-history").get_json()["relay"]
+    relay = json.loads((Path(RELAY) / "relay.json").read_text())
+    assert [s["start"] for s in chart["stretches"]] == [0, *relay["cuts"]]
+    reached = [s["reached"] for s in chart["stretches"]]
+    assert reached[0] == 1 and reached == sorted(reached, reverse=True)
+    assert len(re.findall(r"<strong>Network \d</strong>", get("/"))) == len(relay["networks"])
 
 
 def test_recorded_game_follows_the_rules():
     script = (STATIC / "js" / "watch.js").read_text()
     recorded = json.loads(re.search(r"const RECORDED = (\[.*?\n\]);", script, re.S)[1].replace("'", '"'))
     boards = [np.array([0 if h == "0" else 2 ** int(h, 16) for h in step[0]]).reshape(4, 4) for step in recorded]
-    for i, (_, action, scores, legal) in enumerate(recorded):
+    cuts = json.loads((Path(RELAY) / "relay.json").read_text())["cuts"]
+    for i, (_, action, scores, legal, network) in enumerate(recorded):
         assert scores[action] == max(scores) and action in legal
+        assert network == 1 + sum(boards[i].sum() >= cut for cut in cuts)
         assert legal == [a for a in range(4) if (Game2048._move(boards[i], a)[0] != boards[i]).any()]
         if i + 1 < len(boards):
             moved, _ = Game2048._move(boards[i], action)
             new = boards[i + 1] != moved
             assert new.sum() == 1 and moved[new][0] == 0 and boards[i + 1][new][0] in (2, 4)
-    assert max(b.max() for b in boards) == 2048
+    assert boards[0].max() == 16384 and boards[-1].max() == 32768
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js")
+def test_scripts_can_share_the_page(tmp_path):
+    """They all run in one page, so no two may declare the same constant, variable or function."""
+    names = re.findall(r'<script src="/static/js/([\w.]+)">', get("/"))
+    texts = [(STATIC / "js" / name).read_text() for name in names]
+    together = tmp_path / "together.js"
+    together.write_text("\n".join(texts))
+    subprocess.run(["node", "--check", together], check=True, capture_output=True)
+    functions = re.findall(r"^(?:async )?function (\w+)", "\n".join(texts), re.M)
+    assert len(names) == 6 and len(functions) == len(set(functions))
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js")
