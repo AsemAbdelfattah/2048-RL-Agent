@@ -179,7 +179,7 @@
 
 <section class="section" id="results">
   <h2>The relay averages 377,000 points, compared with 301,000 for a single network</h2>
-  <p>The table compares the average scores of six players. The orange bars are players I trained, and the brown bars are published results. None of the players searches ahead, which means that each one compares only its immediate moves.</p>
+  <p>The table compares the average scores of seven players. The orange bars are players I trained, and the brown bars are published results. None of the players searches ahead, which means that each one compares only its immediate moves.</p>
   <p>The player in the last row is the closest to the relay. It also divides the game into stages, but it uses large lookup tables instead of neural networks.</p>
   <div class="scroll-x" tabindex="0" role="group" aria-label="Results table">
     <table class="results">
@@ -198,6 +198,12 @@
           <td><span class="number">300,792</span><span class="bar" style="width: 72.9%"></span></td>
           <td class="number">0.05%</td>
           <td>2,000</td>
+        </tr>
+        <tr>
+          <th scope="row">Smaller relay of four networks <span>357 million moves of training. Average of three training runs.</span></th>
+          <td><span class="number">330,113</span><span class="bar" style="width: 80.0%"></span></td>
+          <td class="number">17.3%</td>
+          <td>6,000</td>
         </tr>
         <tr class="published">
           <th scope="row"><a href="https://doi.org/10.1109/TG.2025.3606517">Wang and Matsuzaki, 2026</a> <span>One network, 2,250 million moves of training.</span></th>
@@ -226,7 +232,8 @@
       </tbody>
     </table>
   </div>
-  <p>The relay also reaches 16384 in 80% of its games, 8192 in 95% and 2048 in 99.7%. Its highest score was 631,748 points.</p>
+  <p>The relay of seven networks also reaches 16384 in 80% of its games, 8192 in 95% and 2048 in 99.7%. Its highest score was 631,748 points.</p>
+  <p>I trained the smaller relay three times to see how much the result depends on chance. With the same settings, the three runs averaged 353,466, 334,823 and 302,050 points. The weakest run scored about the same as the single network with equal training, but it still reached 32768 more often.</p>
   <p class="verdict">Why it matters: longer training raised the score of a single network, but it still reached 32768 only once in 2,000 games. The relay reaches that tile in 30% of its games. It also achieves 91% of the lookup tables&rsquo; average score with about 3% of their weights. Dividing a task into stages and training the last one first may also help with other long tasks, if their final part is rarely reached in training. I have not tested this yet.</p>
   <div class="answers">
     <details>
@@ -239,9 +246,26 @@
       </div>
     </details>
     <details>
+      <summary>The three runs of the smaller relay</summary>
+      <div class="details-body">
+        <p>The smaller relay has one full-size network and three half-size networks, with 5.1 million weights in total. The full-size network plays first, and the others take over at tile sums of 24,832, 28,928 and 33,024. Each run had 357 million moves of training, as many as the single network that was trained for longer.</p>
+        <table class="runs">
+          <thead><tr><th scope="col">Training run</th><th scope="col">Average score</th><th scope="col">Reaches 32768</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">First</th><td>353,466</td><td>26.6%</td></tr>
+            <tr><th scope="row">Second</th><td>334,823</td><td>21.4%</td></tr>
+            <tr><th scope="row">Third</th><td>302,050</td><td>3.9%</td></tr>
+          </tbody>
+        </table>
+        <p>Each average comes from 2,000 games. The average of the three runs has a standard error of 15,028 points, mostly because the runs differ from each other. In 912 further games with the separate program described below, the three runs averaged 325,419 points and reached 32768 in 17.5% of games.</p>
+        <p>The runs separated in the stage that begins at 24,832. Its network learns to get past the 32768 merge rather suddenly. This happened after about 24 million moves of training in the first run and 29 million in the second. In the third run, the network still failed in 98% of its games when its 45 million moves were used up. The networks trained after it build on what it learned, which probably explains the low score.</p>
+        <p>The relay of seven networks had 120 million moves of training for this part of the game. More training there might make the smaller relay more reliable, but I have not tested this.</p>
+      </div>
+    </details>
+    <details>
       <summary>Independent check</summary>
       <div class="details-body">
-        <p>I tested the relay again with a separate program that has its own copy of the rules. Over 600 new games, the relay averaged 367,618 points, with a standard error of 6,715. It reached 32768 in 27.5% of these games.</p>
+        <p>I tested the relay of seven networks again with a separate program that has its own copy of the rules. Over 600 new games, the relay averaged 367,618 points, with a standard error of 6,715. It reached 32768 in 27.5% of these games.</p>
         <p>In another 500 games, played with the project&rsquo;s own program, it averaged 384,734 points. Across all 3,100 test games, the average is 376,625 points, and the relay reaches 32768 in 29.8% of them.</p>
       </div>
     </details>
@@ -351,8 +375,8 @@
   <h2>Limitations</h2>
   <div class="ideas wide">
     <div>
-      <h3>One training run</h3>
-      <p>The relay has been trained only once, so I do not know how much its score would vary. Single networks varied considerably. Five training runs of the same small network averaged between 106,496 and 145,756 points.</p>
+      <h3>Results vary between training runs</h3>
+      <p>The relay of seven networks has been trained only once. The three runs of the smaller relay differed by up to 51,416 points, so a second run of the full relay could also score much higher or lower. Single networks varied as well. Five training runs of the same small network averaged between 106,496 and 145,756 points.</p>
     </div>
     <div>
       <h3>Lookup tables score higher</h3>
@@ -370,15 +394,15 @@
 </section>
 
 <section class="section">
-  <h2>Next steps</h2>
+  <h2>Open questions</h2>
   <div class="ideas">
     <div>
-      <h3>A second training run</h3>
-      <p>The next step is to train the relay again from scratch with different random tiles. This would show how much its score depends on chance.</p>
+      <h3>Repeating the full relay</h3>
+      <p>The seven networks could be trained again from scratch with different random tiles. Several such runs would give a more reliable average for the full relay.</p>
     </div>
     <div>
-      <h3>Smaller networks</h3>
-      <p>Part of the relay&rsquo;s advantage may come from its larger number of weights. Training it with smaller networks would show how much the stages contribute by themselves.</p>
+      <h3>An equal number of weights</h3>
+      <p>Part of the relay&rsquo;s advantage may come from its larger number of weights. Even the smaller relay has 5.1 million, compared with 2.9 million for the single network. A relay with the same total would show how much the stages contribute by themselves.</p>
     </div>
     <div>
       <h3>Searching one move ahead</h3>

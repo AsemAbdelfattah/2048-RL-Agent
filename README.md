@@ -2,7 +2,7 @@
 
 A deep reinforcement learning agent for 2048, plus a web app that shows how it chooses its moves, lets you play against it from the same starting board, and explains how it learned.
 
-The agent is a [relay](#relay) of seven neural networks that take turns, each playing its own stretch of the game. It averages about 377,000 points and makes the 32768 tile in about 30% of its games, without looking ahead. It learned only from the game's points, without any advice on how to play.
+The agent is a [relay](#relay) of seven neural networks that take turns, each playing its own stretch of the game. It averages about 377,000 points and makes the 32768 tile in about 30% of its games, without looking ahead. That is one training run; a smaller relay, trained three times, averages 330,000 points, and its runs [differ a lot](#three-runs-of-a-smaller-relay). It learned only from the game's points, without any advice on how to play.
 
 It grew out of ten earlier versions from March 2026. The last of them, [version 10](#how-version-10-works), is still here as `checkpoint/model.pt`: one small network trained with DQN, prioritized replay and NoisyNets, helped by a bonus for keeping the biggest tile in the corner and by two hand-written move rules. A [hint-free version](#hint-free-version) without rewards came in between. It has not had a full training run.
 
@@ -238,7 +238,8 @@ Averages over new games from the opening, without lookahead:
 |---|---|---|---|---|---|---|
 | One network (full-width, above) | 2.9M | 97M | 1,500 | 247,632 ± 2,608 | 60% | 0% |
 | The same network with more practice | 2.9M | 357M | 2,000 | 300,792 ± 2,261 | 78% | 0.05% |
-| Relay of six, first round | 10.9M | 417M | 2,000 | 337,038 ± 3,804 | 72% | 22.8% |
+| Relay of four, average of three training runs | 5.1M | 357M | 6,000 | 330,113 ± 15,028 | 75% | 17.3% |
+| Relay of six, first round | 10.9M | 387M | 2,000 | 337,038 ± 3,804 | 72% | 22.8% |
 | Relay of six, second round | 10.9M | 587M | 2,000 | 371,328 ± 3,801 | 79% | 29.5% |
 | **Relay of seven** | 13.8M | 617M | 2,000 | **377,299 ± 3,731** | 80% | **30.0%** |
 | [Wang and Matsuzaki, 2026](https://doi.org/10.1109/TG.2025.3606517) | 2.93M | 2,250M | 300 | 337,168 | 74% | 19.7% |
@@ -253,10 +254,29 @@ A separate checker with its own copy of the rules played the relays again on oth
 
 What to keep in mind:
 
-- **One run.** The relay was trained once. How much a second one would differ is not known, and single networks differ a lot from run to run (see above). ± is the error from the number of games only. The papers' numbers are the best of many checkpoints, each averaged over four runs with 75 games per run. Those runs differ a lot: by a standard deviation of 35,718 around the 364,083. So the relay's lead over that number is smaller than what separates one run from another.
+- **One run.** The relay of seven was trained once. The three runs of the smaller relay below differ by up to 51,000 points, so a second run of the seven could end far from 377,299. ± is the error from the number of games only, except for the relay of four, where it is the standard error over the three runs. The papers' numbers are the best of many checkpoints, each averaged over four runs with 75 games per run. Those runs differ a lot: by a standard deviation of 35,718 around the 364,083. So the relay's lead over that number is smaller than what separates one run from another.
 - **More weights, fewer moves.** Only one network plays at a time, but together they have almost five times the weights of the published network.
 - **Not counted:** games played to collect starting boards or to test, and 150 million moves of experiments that were dropped.
 - The networks were trained with test scripts that take the same steps as `stretches.py`; playing the seven with `stretches.py` gave 384,734 ± 7,296 over 500 other games, with 32768 in 31.6%. The trained networks are in `checkpoint/relay` (55 MB), without the optimizer's memory. Over 201,113 boards from real games, the web app's player chose the same move as the tested one on all but 22, where the two moves were worth the same to within 0.1 points.
+
+### Three runs of a smaller relay
+
+To see how much a relay depends on chance, a smaller one was trained from scratch with three seeds: a full-size network up to a total of 24,832, then half-size networks from 24,832, 28,928 and 33,024. Together they have 5,092,996 weights. Every seed got the same 357 million moves in the same order, as many as the single network with more practice. The recipe was fixed before the first seed began, and no step was repeated because of its score.
+
+| Seed | Average of 2,000 games | 16384 | 32768 | Separate checker, 304 games |
+|---|---|---|---|---|
+| 11 | 353,466 ± 3,595 | 76.5% | 26.6% | 349,749 ± 9,386 |
+| 12 | 334,823 ± 3,413 | 74.6% | 21.4% | 324,922 ± 8,875 |
+| 13 | 302,050 ± 2,563 | 73.9% | 3.9% | 301,585 ± 7,263 |
+| **Average** | **330,113 ± 15,028** | 75.0% | 17.3% | 325,419 |
+
+- **Not above the published network.** The average is 7,000 points below the 337,168 of Wang and Matsuzaki, less than its standard error, with a sixth of their moves and 1.7 times their weights.
+- **Against the single network** with equal practice (300,792, one run) the average is 29,000 points higher, about two standard errors, and the third seed is only level with it. All three make 32768 far more often: 78 times or more in 2,000 games, against once.
+- **Why the third seed fell behind.** The network for the stretch from 24,832 on is trained from scratch and learns rather suddenly to get past a total of 33,024. That came after about 24 million moves with seed 11 and 29 million with seed 12. With seed 13 only 2% of its games got through when its 45 million moves were used up, against 31% and 28%, and the networks trained after it built on that. The relay of six gave this part of the game 120 million moves. Whether more practice there would have saved the third seed was not tested.
+
+A game can be lost on the very move that crosses a cut. The three runs left such boards out of the practice; `stretches.py train` stops with an error when it is given one.
+
+### Earlier work and use
 
 Networks for separate stages, starting boards from the agent's own games ([Yeh et al., 2016](https://arxiv.org/abs/1606.07374); [Jaśkowski, 2016](https://arxiv.org/abs/1604.05085)) and exact averages over the next tile (Wang and Matsuzaki) are earlier work. Kaneko and Yamashita [solved the 4×3 board exactly](https://arxiv.org/abs/2510.04580) by going backwards through the same clock, without learning. A [student project](https://github.com/ErinP123/MultiStageTD2048) trained two stages of lookup tables from last to first, with the later one frozen. To our knowledge, these are the first neural networks for 2048 trained in that order, each one learning at its end from the frozen network of the next.
 

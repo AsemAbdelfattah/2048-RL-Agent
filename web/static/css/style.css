@@ -190,6 +190,10 @@ h3 { font-size: 1.3rem; line-height: 1.25; }
 .results .number { font-size: 1.625rem; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .results .bar { display: block; height: 10px; margin-top: 8px; background: var(--accent); border-radius: 2px; }
 .results .published .bar { background: var(--button); }
+.runs { width: 100%; max-width: 34em; margin: 6px 0 18px; border-collapse: collapse; text-align: left; }
+.runs th, .runs td { padding: 8px 16px 8px 0; font-weight: 400; border-bottom: 1px solid var(--line); }
+.runs thead th { border-bottom: 2px solid var(--board); }
+.runs td { font-weight: 700; font-variant-numeric: tabular-nums; }
 
 .ideas {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
