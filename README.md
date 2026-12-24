@@ -1,4 +1,4 @@
-# 2048 DQN
+# 2048 RL Agent
 
 A deep reinforcement learning agent for 2048, plus a web app that shows how it chooses its moves, lets you play against it from the same starting board, and explains how it learned.
 
