@@ -1,11 +1,11 @@
 modules = ["nodejs-20", "python-3.11"]
 
-run = "npm install --prefix /home/runner/workspace --silent 2>/dev/null; pip install flask numpy torch --quiet 2>/dev/null; cd 2048-dqn-online/web && python3 app.py"
+run = "npm install --prefix /home/runner/workspace --silent 2>/dev/null; pip install flask numpy torch --quiet 2>/dev/null; cd RL-online/web && python3 app.py"
 
-entrypoint = "2048-dqn-online/web/app.py"
+entrypoint = "RL-online/web/app.py"
 
 [deployment]
-run = ["sh", "-c", "cd 2048-dqn-online/web && gunicorn app:app --bind 0.0.0.0:5000 --workers 2 --threads 4 --preload"]
+run = ["sh", "-c", "cd RL-online/web && gunicorn app:app --bind 0.0.0.0:5000 --workers 2 --threads 4 --preload"]
 deploymentTarget = "cloudrun"
 
 [[ports]]
